@@ -1,12 +1,14 @@
 openapi: 3.1.0
 info:
   title: Helix Protein Forge Biophysics Engine API
-  version: 1.0.0
-  summary: Computational structural biology, parametric protein folding pLDDT, molecular docking, mutation ddG stability scanning, and ADMET scoring.
+  version: 2.0.0
+  summary: Computational structural biology, parametric protein folding pLDDT, molecular docking, mutation ddG stability scanning, ADMET scoring, 100 ns MD RMSD/MM-GBSA, and 1-compartment oral PK/PD dosing.
   description: >
     Deterministic REST API providing parametric 3D C-alpha protein folding for curated therapeutic drug targets,
     Ramachandran (phi, psi) steric validation, Vina-inspired molecular docking with exact Gibbs free energy Kd (nM) thermodynamics,
-    single-point and deep mutational ddG scanning, Lipinski Rule-of-5 / Bickerton QED / BBB ADMET scoring, and RCSB PDB/mmCIF coordinate serialization.
+    single-point and deep mutational ddG scanning, Lipinski Rule-of-5 / Bickerton QED / BBB ADMET scoring,
+    100 ns Molecular Dynamics RMSD & MM-GBSA thermal stability trajectories, 72-hour 1-compartment oral PK/PD pharmacokinetic simulations,
+    and RCSB PDB/mmCIF coordinate serialization.
   contact:
     name: Truong Van Tinh
     url: https://github.com/tvt987/helix-protein-forge
@@ -35,7 +37,7 @@ paths:
                     example: helix-biophysics-engine
                   version:
                     type: string
-                    example: 1.0.0
+                    example: 2.0.0
                   targetsLoaded:
                     type: integer
                     example: 4
@@ -172,6 +174,44 @@ paths:
                 type: string
         "404":
           description: Unknown target_id or ligand_id
+  /api/v1/md/trajectory:
+    post:
+      operationId: simulateMdTrajectory
+      summary: Simulate deterministic 100 ns Molecular Dynamics backbone & ligand RMSD (A) and MM-GBSA binding free energy trajectory
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MdTrajectoryRequest"
+      responses:
+        "200":
+          description: MD RMSD & MM-GBSA trajectory and unbinding telemetry
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MdTrajectoryResponse"
+        "400":
+          description: Invalid target, ligand, or simulation parameters
+  /api/v1/pkpd/simulate:
+    post:
+      operationId: simulatePkpdDosing
+      summary: Simulate 72-hour 1-compartment oral PK/PD plasma concentration (nM) against target IC50/Kd and toxic C_max ceiling
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PkpdSimulateRequest"
+      responses:
+        "200":
+          description: 72-hour PK/PD pharmacokinetic & Hill occupancy profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PkpdSimulateResponse"
+        "400":
+          description: Invalid target, ligand, or pharmacokinetic parameters
 components:
   schemas:
     DockingRequest:
@@ -341,6 +381,168 @@ components:
         giAbsorption:
           type: string
         rules:
+          type: array
+          items:
+            type: object
+    MdTrajectoryRequest:
+      type: object
+      properties:
+        target_id:
+          type: string
+          default: egfr-kinase
+        ligand_id:
+          type: string
+          default: osimertinib
+        temperature_k:
+          type: number
+          minimum: 260.0
+          maximum: 380.0
+          default: 300.0
+        duration_ns:
+          type: number
+          minimum: 10.0
+          maximum: 200.0
+          default: 100.0
+        steps:
+          type: integer
+          minimum: 5
+          maximum: 201
+          default: 51
+        solvent_ionic_strength_m:
+          type: number
+          minimum: 0.0
+          maximum: 0.6
+          default: 0.15
+        offset_x:
+          type: number
+          default: 0.0
+        offset_y:
+          type: number
+          default: 0.0
+        offset_z:
+          type: number
+          default: 0.0
+        torsion_deg:
+          type: number
+          default: 0.0
+        ph:
+          type: number
+          default: 7.4
+    MdTrajectoryResponse:
+      type: object
+      required: [targetId, ligandId, temperatureK, unbindingThresholdA, maxLigandRmsdA, meanMmgbsaKcalMol, ligandUnbound, stabilityClass, frames]
+      properties:
+        targetId:
+          type: string
+        ligandId:
+          type: string
+        temperatureK:
+          type: number
+        unbindingThresholdA:
+          type: number
+          example: 3.5
+        meanBackboneRmsdA:
+          type: number
+        maxBackboneRmsdA:
+          type: number
+        meanLigandRmsdA:
+          type: number
+        maxLigandRmsdA:
+          type: number
+        meanMmgbsaKcalMol:
+          type: number
+        finalMmgbsaKcalMol:
+          type: number
+        ligandUnbound:
+          type: boolean
+        unbindingTimeNs:
+          type: [number, "null"]
+        residenceStabilityScore:
+          type: number
+        stabilityClass:
+          type: string
+          enum: [THERMALLY_STABLE, METASTABLE_DRIFT, LIGAND_UNBOUND]
+        frames:
+          type: array
+          items:
+            type: object
+    PkpdSimulateRequest:
+      type: object
+      properties:
+        target_id:
+          type: string
+          default: egfr-kinase
+        ligand_id:
+          type: string
+          default: osimertinib
+        dose_mg:
+          type: number
+          exclusiveMinimum: 0.0
+          maximum: 5000.0
+          default: 80.0
+        bioavailability_f:
+          type: number
+          exclusiveMinimum: 0.0
+          maximum: 1.0
+          default: 0.7
+        half_life_h:
+          type: number
+          exclusiveMinimum: 0.0
+          maximum: 240.0
+          default: 16.0
+        vd_liters:
+          type: number
+          exclusiveMinimum: 0.0
+          maximum: 5000.0
+          default: 250.0
+        dosing_interval_h:
+          type: number
+          minimum: 4.0
+          maximum: 168.0
+          default: 24.0
+        ka_per_h:
+          type: number
+          default: 1.2
+        duration_h:
+          type: number
+          default: 72.0
+        ic50_nm:
+          type: [number, "null"]
+          default: null
+        toxic_cmax_nm:
+          type: number
+          default: 1000.0
+        steps:
+          type: integer
+          default: 145
+    PkpdSimulateResponse:
+      type: object
+      required: [targetId, ligandId, cMaxNm, tMaxH, timeInWindowPct, meanTargetOccupancyPct, toxicBreach, dosingStatus, curve]
+      properties:
+        targetId:
+          type: string
+        ligandId:
+          type: string
+        cMaxNm:
+          type: number
+        tMaxH:
+          type: number
+        cTroughEndNm:
+          type: number
+        auc0ToEndNmH:
+          type: number
+        timeInWindowPct:
+          type: number
+        meanTargetOccupancyPct:
+          type: number
+        therapeuticIndexRatio:
+          type: number
+        toxicBreach:
+          type: boolean
+        dosingStatus:
+          type: string
+          enum: [THERAPEUTIC_WINDOW_LOCK, PARTIAL_COVERAGE, SUBTHERAPEUTIC, TOXICITY_BREACH]
+        curve:
           type: array
           items:
             type: object

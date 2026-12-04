@@ -114,10 +114,51 @@ pre,
   color: var(--ink-muted);
 }
 
+.header-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+}
+
 .header-selectors {
   display: flex;
   flex-wrap: wrap;
   gap: 12px;
+}
+
+.lang-toggle {
+  display: inline-flex;
+  border: 1px solid var(--hairline);
+  background: var(--surface-canvas);
+  height: 36px;
+}
+
+.lang-btn {
+  padding: 0 11px;
+  border: none;
+  border-right: 1px solid var(--hairline);
+  background: transparent;
+  color: var(--ink-secondary);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+}
+
+.lang-btn:last-child {
+  border-right: none;
+}
+
+.lang-btn:hover {
+  background: var(--surface-subtle);
+  color: var(--ink-primary);
+}
+
+.lang-btn.active {
+  background: var(--cobalt);
+  color: #ffffff;
 }
 
 .header-select-group {
@@ -216,21 +257,21 @@ pre,
 /* Workbench Tabs */
 .workbench-tabs {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   border: 1px solid var(--hairline);
   background: var(--surface-card);
 }
 
 .tab-btn {
-  padding: 12px 16px;
+  padding: 12px 13px;
   border: none;
   border-right: 1px solid var(--hairline);
   background: transparent;
   color: var(--ink-secondary);
   font-family: var(--font-mono);
-  font-size: 0.76rem;
+  font-size: 0.72rem;
   font-weight: 600;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.04em;
   cursor: pointer;
   text-align: left;
   transition: background 0.14s ease, color 0.14s ease;
@@ -464,10 +505,17 @@ pre,
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 6px 10px;
   font-family: var(--font-mono);
   font-size: 0.67rem;
   color: var(--ink-secondary);
+}
+
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
 }
 
 .legend-sub {
@@ -548,6 +596,18 @@ pre,
 .preset-btn.preset-danger:hover {
   border-color: var(--crimson);
   background: #fff1f2;
+  color: var(--crimson);
+}
+
+.preset-btn.preset-active {
+  border-color: var(--cobalt);
+  background: #dbeafe;
+  color: var(--cobalt);
+}
+
+.preset-btn.preset-active-danger {
+  border-color: var(--crimson);
+  background: #ffe4e6;
   color: var(--crimson);
 }
 
@@ -732,6 +792,33 @@ input[type="range"] {
   font-size: 9.5px;
   font-weight: 700;
   fill: #1e3a8a;
+}
+
+.svg-label-halo {
+  paint-order: stroke;
+  stroke: #ffffff;
+  stroke-width: 3.2px;
+  stroke-linejoin: round;
+}
+
+.svg-alert-label {
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  font-weight: 700;
+  fill: #be123c;
+  paint-order: stroke;
+  stroke: #ffffff;
+  stroke-width: 2.6px;
+}
+
+.svg-teal-label {
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  font-weight: 700;
+  fill: #0f766e;
+  paint-order: stroke;
+  stroke: #ffffff;
+  stroke-width: 2.6px;
 }
 
 .rama-metrics-col {
@@ -1047,6 +1134,139 @@ input[type="range"] {
   color: #bae6fd;
 }
 
+/* Tab 04: Molecular Dynamics RMSD & PK/PD Dosing Lab */
+.md-pkpd-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.md-pkpd-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  align-items: start;
+}
+
+.chart-frame {
+  border: 1px solid #e2e8f0;
+  background: var(--surface-card);
+  padding: 10px 10px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.chart-legend-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+
+.chart-legend-items {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  color: var(--ink-secondary);
+}
+
+.telemetry-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+  cursor: crosshair;
+}
+
+.scrub-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 8px;
+  background: var(--surface-subtle);
+  border-top: 1px solid #e2e8f0;
+  font-size: 0.69rem;
+  color: var(--ink-primary);
+}
+
+.scrub-hint {
+  font-size: 0.67rem;
+  color: var(--ink-muted);
+}
+
+.ic50-toggle-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid #e2e8f0;
+}
+
+.checkbox-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.78rem;
+  color: var(--ink-secondary);
+  cursor: pointer;
+}
+
+.checkbox-inline input[type="checkbox"] {
+  accent-color: var(--cobalt);
+  width: 15px;
+  height: 15px;
+  cursor: pointer;
+}
+
+.ic50-manual-slider {
+  max-width: 340px;
+}
+
+.preclinical-gate-card {
+  gap: 10px;
+}
+
+.gates-row-4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.gate-tile {
+  padding: 9px 11px;
+  border: 1px solid var(--hairline);
+  background: var(--surface-canvas);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.74rem;
+}
+
+.gate-tile.gate-pass {
+  border-left: 3px solid var(--teal);
+  background: #f0fdfa;
+}
+
+.gate-tile.gate-fail {
+  border-left: 3px solid var(--crimson);
+  background: #fff1f2;
+}
+
+.export-toast {
+  padding: 7px 10px;
+  background: #eff6ff;
+  border: 1px solid #93c5fd;
+  color: #1e40af;
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
 /* Footer */
 .lab-footer {
   display: flex;
@@ -1065,20 +1285,52 @@ input[type="range"] {
   .telemetry-strip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+  .telemetry-card:last-child {
+    grid-column: 1 / -1;
+  }
   .docking-layout,
   .rama-tab-grid,
-  .admet-grid {
+  .admet-grid,
+  .md-pkpd-grid {
     grid-template-columns: 1fr;
+  }
+  .gates-row-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 1080px) and (min-width: 721px) {
+  .workbench-tabs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .tab-btn:nth-child(2n) {
+    border-right: none;
+  }
+  .tab-btn:nth-child(-n + 2) {
+    border-bottom: 1px solid var(--hairline);
   }
 }
 
 @media (max-width: 720px) {
+  .app-shell {
+    padding: 12px 12px 22px;
+  }
+  .header-right,
+  .header-selectors {
+    width: 100%;
+  }
+  .header-select-group {
+    width: 100%;
+    min-width: 0;
+  }
   .workbench-tabs,
   .rama-layout,
   .radar-split,
   .kpi-row-4,
+  .gates-row-4,
   .mutation-controls,
   .sliders-grid,
+  .dual-sliders-inline,
   .preset-buttons,
   .decomp-grid {
     grid-template-columns: 1fr;
@@ -1087,10 +1339,19 @@ input[type="range"] {
     border-right: none;
     border-bottom: 1px solid var(--hairline);
   }
+  .tab-btn:last-child {
+    border-bottom: none;
+  }
   .pose-presets {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .viewport-canvas-wrap {
     height: 380px;
+  }
+  .plddt-legend-overlay {
+    right: 10px;
+    left: 10px;
+    bottom: 10px;
+    padding: 7px 9px;
   }
 }

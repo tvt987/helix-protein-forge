@@ -7,6 +7,7 @@ import {
   scanDeepMutational,
   scanPointMutation,
 } from "../engines/proteinEngine";
+import { Locale, TRANSLATIONS } from "../i18n/translations";
 
 interface MutationLabProps {
   structure: ProteinStructure;
@@ -14,6 +15,7 @@ interface MutationLabProps {
   mutantAa: string;
   onSelectResidue: (resSeq: number) => void;
   onSelectMutantAa: (aa: string) => void;
+  locale: Locale;
 }
 
 export const MutationLab: React.FC<MutationLabProps> = ({
@@ -22,7 +24,10 @@ export const MutationLab: React.FC<MutationLabProps> = ({
   mutantAa,
   onSelectResidue,
   onSelectMutantAa,
+  locale,
 }) => {
+  const t = TRANSLATIONS[locale];
+
   const validResSeq = useMemo(() => {
     const found = structure.residues.find((r) => r.resSeq === selectedResSeq);
     return found ? found.resSeq : structure.residues[0].resSeq;
@@ -38,10 +43,11 @@ export const MutationLab: React.FC<MutationLabProps> = ({
     [structure.targetId, validResSeq],
   );
 
-  const maxAbsDdg = Math.max(
-    3.5,
-    ...deepScan.map((item) => Math.abs(item.deltaDeltaGFold)),
-  );
+  const posMax = Math.max(3.5, Math.ceil(Math.max(...deepScan.map((d) => d.deltaDeltaGFold), 0)));
+  const negMax = Math.max(1.5, Math.ceil(Math.abs(Math.min(...deepScan.map((d) => d.deltaDeltaGFold), 0))));
+  const ZERO_Y = 98;
+  const POS_PX = 76;
+  const NEG_PX = 40;
 
   const badgeClass =
     scanResult.classification === "STABILIZING"
@@ -56,17 +62,17 @@ export const MutationLab: React.FC<MutationLabProps> = ({
     <div className="panel-card">
       <div className="card-header">
         <div>
-          <div className="micro-label">THERMODYNAMIC STABILITY &amp; RESISTANCE</div>
-          <h3 className="card-title">Point-Mutation ddG Scanner &amp; Deep Mutational Profile</h3>
+          <div className="micro-label">{t.mutMicro}</div>
+          <h3 className="card-title">{t.mutTitle}</h3>
         </div>
         <span className={`status-pill ${badgeClass}`}>
-          {scanResult.mutationCode} // {scanResult.classification.replace("_", " ")}
+          {scanResult.mutationCode} // {scanResult.classification.replace(/_/g, " ")}
         </span>
       </div>
 
       {/* Clinical resistance mutation presets */}
       <div className="preset-strip">
-        <span className="micro-label">CLINICAL PRESETS</span>
+        <span className="micro-label">{t.clinicalPresets}</span>
         <div className="preset-buttons">
           {structure.clinicalMutations.map((mut) => {
             const active = validResSeq === mut.resSeq && mutantAa === mut.mutantAa;
@@ -92,7 +98,9 @@ export const MutationLab: React.FC<MutationLabProps> = ({
       {/* Custom Residue & Amino Acid Controls */}
       <div className="mutation-controls">
         <label className="control-field">
-          <span className="micro-label">RESIDUE SITE ({structure.pdbId})</span>
+          <span className="micro-label">
+            {t.residueSite} ({structure.pdbId})
+          </span>
           <select
             className="select-input"
             value={validResSeq}
@@ -108,7 +116,7 @@ export const MutationLab: React.FC<MutationLabProps> = ({
         </label>
 
         <label className="control-field">
-          <span className="micro-label">SUBSTITUTION AMINO ACID</span>
+          <span className="micro-label">{t.subAminoAcid}</span>
           <select
             className="select-input"
             value={mutantAa}
@@ -126,7 +134,7 @@ export const MutationLab: React.FC<MutationLabProps> = ({
       {/* Key Thermodynamic Readouts */}
       <div className="kpi-row-4">
         <div className="kpi-tile">
-          <span className="stat-label">FOLDING ddG</span>
+          <span className="stat-label">{t.foldingDdg}</span>
           <span
             className={`kpi-val ${
               scanResult.deltaDeltaGFold > 1.0
@@ -139,21 +147,21 @@ export const MutationLab: React.FC<MutationLabProps> = ({
             {scanResult.deltaDeltaGFold >= 0 ? "+" : ""}
             {scanResult.deltaDeltaGFold.toFixed(2)}
           </span>
-          <span className="stat-sub">kcal/mol (+ destabilizes)</span>
+          <span className="stat-sub">{t.destabilizesHint}</span>
         </div>
 
         <div className="kpi-tile">
-          <span className="stat-label">BINDING RESISTANCE ddG</span>
+          <span className="stat-label">{t.bindingResDdg}</span>
           <span className={`kpi-val ${scanResult.deltaDeltaGBind > 0.8 ? "text-crimson" : "text-teal"}`}>
             +{scanResult.deltaDeltaGBind.toFixed(2)}
           </span>
           <span className="stat-sub">
-            {scanResult.isPocketAnchor ? "Active cleft anchor" : "Distal allosteric site"}
+            {scanResult.isPocketAnchor ? t.activeCleftAnchor : t.distalSite}
           </span>
         </div>
 
         <div className="kpi-tile">
-          <span className="stat-label">Kd AFFINITY SHIFT</span>
+          <span className="stat-label">{t.kdAffinityShift}</span>
           <span className={`kpi-val ${scanResult.foldChangeKd > 5 ? "text-crimson" : "text-ink"}`}>
             {scanResult.foldChangeKd.toFixed(1)}x
           </span>
@@ -161,7 +169,7 @@ export const MutationLab: React.FC<MutationLabProps> = ({
         </div>
 
         <div className="kpi-tile">
-          <span className="stat-label">CONTEXT</span>
+          <span className="stat-label">{t.contextLabel}</span>
           <span className="kpi-val text-cobalt">{scanResult.secondaryStructure}</span>
           <span className="stat-sub">
             {scanResult.wildTypeName} -&gt; {scanResult.mutantName}
@@ -172,19 +180,19 @@ export const MutationLab: React.FC<MutationLabProps> = ({
       {/* Energetic Decomposition Table */}
       <div className="decomp-grid">
         <div className="decomp-item">
-          <span>Hydrophobic Core Solvation</span>
+          <span>{t.hydroSolvation}</span>
           <strong className="mono">{scanResult.components.hydrophobicCore.toFixed(3)} kcal/mol</strong>
         </div>
         <div className="decomp-item">
-          <span>Steric Volume / Cavity Strain</span>
+          <span>{t.stericVolume}</span>
           <strong className="mono">{scanResult.components.stericVolume.toFixed(3)} kcal/mol</strong>
         </div>
         <div className="decomp-item">
-          <span>Secondary Propensity Shift</span>
+          <span>{t.secondaryProp}</span>
           <strong className="mono">{scanResult.components.secondaryPropensity.toFixed(3)} kcal/mol</strong>
         </div>
         <div className="decomp-item">
-          <span>Buried Electrostatic Strain</span>
+          <span>{t.buriedElectrostatic}</span>
           <strong className="mono">{scanResult.components.electrostaticStrain.toFixed(3)} kcal/mol</strong>
         </div>
       </div>
@@ -193,29 +201,48 @@ export const MutationLab: React.FC<MutationLabProps> = ({
       <div className="dms-block">
         <div className="dms-header">
           <span className="micro-label">
-            DEEP MUTATIONAL SCAN // ALL 20 SUBSTITUTIONS AT SITE {validResSeq} (CLICK BAR TO INSPECT)
+            {t.dmsHeaderPrefix} {validResSeq} {t.dmsHeaderSuffix}
           </span>
-          <span className="mono-chip">WT: {scanResult.wildTypeAa}</span>
+          <span className="mono-chip">
+            WT: {scanResult.wildTypeAa} | SEL: {scanResult.mutationCode} (
+            {scanResult.deltaDeltaGFold >= 0 ? "+" : ""}
+            {scanResult.deltaDeltaGFold.toFixed(2)})
+          </span>
         </div>
 
-        <svg viewBox="0 0 640 164" className="dms-svg" role="img" aria-label="Deep mutational scan bar chart">
-          {/* Baseline zero line */}
-          <line x1={26} y1={96} x2={628} y2={96} stroke="#94A3B8" strokeWidth={1.2} />
-          <text x={20} y={99} textAnchor="end" className="svg-axis-tick">
+        <svg viewBox="0 0 640 168" className="dms-svg" role="img" aria-label="Deep mutational scan bar chart">
+          {/* Gridlines */}
+          <line x1={32} y1={ZERO_Y - POS_PX} x2={628} y2={ZERO_Y - POS_PX} stroke="#E2E8F0" strokeWidth={1} />
+          <line
+            x1={32}
+            y1={ZERO_Y - POS_PX / 2}
+            x2={628}
+            y2={ZERO_Y - POS_PX / 2}
+            stroke="#E2E8F0"
+            strokeWidth={1}
+            strokeDasharray="3 3"
+          />
+          <line x1={32} y1={ZERO_Y + NEG_PX} x2={628} y2={ZERO_Y + NEG_PX} stroke="#E2E8F0" strokeWidth={1} />
+          <line x1={32} y1={ZERO_Y} x2={628} y2={ZERO_Y} stroke="#94A3B8" strokeWidth={1.2} />
+
+          <text x={26} y={ZERO_Y + 3} textAnchor="end" className="svg-axis-tick">
             0
           </text>
-          <text x={20} y={24} textAnchor="end" className="svg-axis-tick">
-            +{maxAbsDdg.toFixed(0)}
+          <text x={26} y={ZERO_Y - POS_PX + 3} textAnchor="end" className="svg-axis-tick">
+            +{posMax.toFixed(0)}
           </text>
-          <text x={20} y={145} textAnchor="end" className="svg-axis-tick">
-            -{(maxAbsDdg * 0.6).toFixed(0)}
+          <text x={26} y={ZERO_Y + NEG_PX + 3} textAnchor="end" className="svg-axis-tick">
+            -{negMax.toFixed(0)}
           </text>
 
           {deepScan.map((entry, idx) => {
-            const x = 32 + idx * 29.8;
+            const x = 36 + idx * 29.6;
             const val = entry.deltaDeltaGFold;
-            const barH = Math.min(76, (Math.abs(val) / maxAbsDdg) * 74);
-            const y = val >= 0 ? 96 - barH : 96;
+            const barH =
+              val >= 0
+                ? Math.min(POS_PX, (val / posMax) * POS_PX)
+                : Math.min(NEG_PX, (Math.abs(val) / negMax) * NEG_PX);
+            const y = val >= 0 ? ZERO_Y - barH : ZERO_Y;
             const isSelected = entry.mutantAa === mutantAa;
             const isWt = entry.mutantAa === entry.wildTypeAa;
             const fill = isWt
@@ -234,9 +261,12 @@ export const MutationLab: React.FC<MutationLabProps> = ({
                 style={{ cursor: "pointer" }}
                 onClick={() => onSelectMutantAa(entry.mutantAa)}
               >
+                <title>
+                  {entry.mutationCode}: ddG_fold = {val.toFixed(2)} kcal/mol
+                </title>
                 <rect
                   x={x}
-                  y={Math.max(16, y)}
+                  y={Math.max(ZERO_Y - POS_PX, y)}
                   width={20}
                   height={Math.max(3, barH)}
                   rx={2}
@@ -247,7 +277,7 @@ export const MutationLab: React.FC<MutationLabProps> = ({
                 />
                 <text
                   x={x + 10}
-                  y={156}
+                  y={159}
                   textAnchor="middle"
                   className={isSelected ? "svg-bar-label-active" : "svg-axis-tick"}
                 >

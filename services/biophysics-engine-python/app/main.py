@@ -12,6 +12,7 @@ from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 
 from app.protein_physics import (
+    MD_PHYSIO_TEMP_K,
     T_STD_K,
     evaluate_admet_lipinski,
     evaluate_docking,
@@ -22,12 +23,14 @@ from app.protein_physics import (
     list_targets,
     scan_deep_mutational,
     scan_point_mutation,
+    simulate_md_trajectory,
+    simulate_pkpd_dosing,
 )
 
 app = FastAPI(
     title="Helix Protein Forge Biophysics Engine",
-    version="1.0.0",
-    description="Computational Structural Biology, De-Novo Protein Folding pLDDT, Molecular Docking, Mutation ddG, and Lipinski ADMET API.",
+    version="2.0.0",
+    description="Computational Structural Biology, De-Novo Protein Folding pLDDT, Molecular Docking, Mutation ddG, Lipinski ADMET, 100 ns MD RMSD/MM-GBSA, and 1-Compartment PK/PD API.",
 )
 
 app.add_middleware(
@@ -72,12 +75,41 @@ class ExportRequest(DockingRequest):
     format: Literal["pdb", "mmcif"] = Field(default="pdb")
 
 
+class MdTrajectoryRequest(BaseModel):
+    target_id: str = Field(default="egfr-kinase")
+    ligand_id: str = Field(default="osimertinib")
+    temperature_k: float = Field(default=MD_PHYSIO_TEMP_K, ge=260.0, le=380.0)
+    duration_ns: float = Field(default=100.0, ge=10.0, le=200.0)
+    steps: int = Field(default=51, ge=5, le=201)
+    solvent_ionic_strength_m: float = Field(default=0.15, ge=0.0, le=0.6)
+    offset_x: float = Field(default=0.0, ge=-5.0, le=5.0)
+    offset_y: float = Field(default=0.0, ge=-5.0, le=5.0)
+    offset_z: float = Field(default=0.0, ge=-5.0, le=5.0)
+    torsion_deg: float = Field(default=0.0, ge=-180.0, le=180.0)
+    ph: float = Field(default=7.4, ge=4.0, le=10.0)
+
+
+class PkpdSimulateRequest(BaseModel):
+    target_id: str = Field(default="egfr-kinase")
+    ligand_id: str = Field(default="osimertinib")
+    dose_mg: float = Field(default=80.0, gt=0.0, le=5000.0)
+    bioavailability_f: float = Field(default=0.70, gt=0.0, le=1.0)
+    half_life_h: float = Field(default=16.0, gt=0.0, le=240.0)
+    vd_liters: float = Field(default=250.0, gt=0.0, le=5000.0)
+    dosing_interval_h: float = Field(default=24.0, ge=4.0, le=168.0)
+    ka_per_h: float = Field(default=1.20, gt=0.0, le=10.0)
+    duration_h: float = Field(default=72.0, ge=12.0, le=168.0)
+    ic50_nm: float | None = Field(default=None, gt=0.0, le=100000.0)
+    toxic_cmax_nm: float = Field(default=1000.0, gt=0.0, le=100000.0)
+    steps: int = Field(default=145, ge=10, le=400)
+
+
 @app.get("/health")
 def health() -> dict[str, Any]:
     return {
         "status": "ok",
         "service": "helix-biophysics-engine",
-        "version": "1.0.0",
+        "version": "2.0.0",
         "targetsLoaded": len(list_targets()),
         "ligandsLoaded": len(list_ligands()),
     }
@@ -169,3 +201,44 @@ def post_export_structure(req: ExportRequest) -> str:
         )
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/v1/md/trajectory")
+def post_md_trajectory(req: MdTrajectoryRequest) -> dict[str, Any]:
+    try:
+        return simulate_md_trajectory(
+            target_id=req.target_id,
+            ligand_id=req.ligand_id,
+            temperature_k=req.temperature_k,
+            duration_ns=req.duration_ns,
+            steps=req.steps,
+            solvent_ionic_strength_m=req.solvent_ionic_strength_m,
+            offset_x=req.offset_x,
+            offset_y=req.offset_y,
+            offset_z=req.offset_z,
+            torsion_deg=req.torsion_deg,
+            ph=req.ph,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/v1/pkpd/simulate")
+def post_pkpd_simulate(req: PkpdSimulateRequest) -> dict[str, Any]:
+    try:
+        return simulate_pkpd_dosing(
+            target_id=req.target_id,
+            ligand_id=req.ligand_id,
+            dose_mg=req.dose_mg,
+            bioavailability_f=req.bioavailability_f,
+            half_life_h=req.half_life_h,
+            vd_liters=req.vd_liters,
+            dosing_interval_h=req.dosing_interval_h,
+            ka_per_h=req.ka_per_h,
+            duration_h=req.duration_h,
+            ic50_nm=req.ic50_nm,
+            toxic_cmax_nm=req.toxic_cmax_nm,
+            steps=req.steps,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

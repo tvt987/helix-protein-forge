@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   LIGANDS_SPEC,
+  MD_DENAT_TEMP_K,
+  MD_PHYSIO_TEMP_K,
+  MD_UNBINDING_RMSD_A,
   R_KCAL_MOL_K,
   T_STD_K,
   TARGETS_SPEC,
@@ -17,6 +20,8 @@ import {
   plddtToHexColor,
   scanDeepMutational,
   scanPointMutation,
+  simulateMdTrajectory,
+  simulatePkpdDosing,
 } from "./proteinEngine";
 
 function dist3d(a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }): number {
@@ -356,6 +361,231 @@ describe("Lipinski Rule-of-5, Veber, QED, BBB ADMET & Structural File Export", (
     expect(cif).toContain("data_4ZAU_HELIX_FORGE");
     expect(cif).toContain("_atom_site.B_iso_or_equiv");
     expect(cif).toContain("HETATM ");
+  });
+});
+
+describe("v2.0 Molecular Dynamics (100 ns RMSD & MM-GBSA) Parity Engine", () => {
+  it("matches exact Python parity at 300 K physiological equilibrium for EGFR + Osimertinib", () => {
+    const md = simulateMdTrajectory({
+      targetId: "egfr-kinase",
+      ligandId: "osimertinib",
+      temperatureK: MD_PHYSIO_TEMP_K,
+    });
+    expect(md.frames).toHaveLength(51);
+    expect(md.frames[0].timeNs).toBe(0);
+    expect(md.frames[0].backboneRmsdA).toBe(0);
+    expect(md.frames[0].ligandRmsdA).toBe(0);
+    expect(md.frames[50].timeNs).toBe(100);
+    expect(md.unbindingThresholdA).toBe(MD_UNBINDING_RMSD_A);
+    expect(md.ligandUnbound).toBe(false);
+    expect(md.unbindingTimeNs).toBeNull();
+    expect(md.stabilityClass).toBe("THERMALLY_STABLE");
+
+    expect(md.meanBackboneRmsdA).toBeCloseTo(1.238, 3);
+    expect(md.maxBackboneRmsdA).toBeCloseTo(1.501, 3);
+    expect(md.meanLigandRmsdA).toBeCloseTo(1.291, 3);
+    expect(md.maxLigandRmsdA).toBeCloseTo(1.516, 3);
+    expect(md.meanMmgbsaKcalMol).toBeCloseTo(-12.297, 2);
+    expect(md.residenceStabilityScore).toBeCloseTo(93.8, 1);
+  });
+
+  it("matches exact Python parity at 340 K thermal denaturation stress and flags ligand unbinding (> 3.5 A)", () => {
+    const hot = simulateMdTrajectory({
+      targetId: "egfr-kinase",
+      ligandId: "osimertinib",
+      temperatureK: MD_DENAT_TEMP_K,
+    });
+    expect(hot.ligandUnbound).toBe(true);
+    expect(hot.stabilityClass).toBe("LIGAND_UNBOUND");
+    expect(hot.maxLigandRmsdA).toBeGreaterThan(MD_UNBINDING_RMSD_A);
+    expect(hot.unbindingTimeNs).toBeCloseTo(28.0, 1);
+    expect(hot.meanBackboneRmsdA).toBeCloseTo(2.044, 3);
+    expect(hot.maxBackboneRmsdA).toBeCloseTo(3.362, 3);
+    expect(hot.meanLigandRmsdA).toBeCloseTo(5.397, 3);
+    expect(hot.maxLigandRmsdA).toBeCloseTo(7.635, 3);
+    expect(hot.finalMmgbsaKcalMol).toBeCloseTo(1.284, 2);
+  });
+
+  it("keeps all 4 native drug complexes thermally stable at 300 K and 310.15 K", () => {
+    for (const [tid, spec] of Object.entries(TARGETS_SPEC)) {
+      const md300 = simulateMdTrajectory({
+        targetId: tid,
+        ligandId: spec.defaultLigandId,
+        temperatureK: 300.0,
+      });
+      const md310 = simulateMdTrajectory({
+        targetId: tid,
+        ligandId: spec.defaultLigandId,
+        temperatureK: 310.15,
+      });
+      expect(md300.ligandUnbound).toBe(false);
+      expect(md300.stabilityClass).toBe("THERMALLY_STABLE");
+      expect(md310.ligandUnbound).toBe(false);
+      expect(md310.maxLigandRmsdA).toBeLessThan(MD_UNBINDING_RMSD_A);
+    }
+  });
+
+  it("ejects ligand rapidly when initialized in a steric clash pose", () => {
+    const clashed = simulateMdTrajectory({
+      targetId: "egfr-kinase",
+      ligandId: "osimertinib",
+      temperatureK: 300.0,
+      offsetX: 1.8,
+    });
+    expect(clashed.ligandUnbound).toBe(true);
+    expect(clashed.stabilityClass).toBe("LIGAND_UNBOUND");
+    expect(clashed.unbindingTimeNs).not.toBeNull();
+    expect(clashed.unbindingTimeNs as number).toBeLessThan(35);
+    expect(clashed.maxLigandRmsdA).toBeGreaterThan(4.0);
+  });
+
+  it("is 100% deterministic and increases RMSD drift under elevated ionic strength", () => {
+    const a = simulateMdTrajectory({ targetId: "kras-g12c", ligandId: "sotorasib", solventIonicStrengthM: 0.15 });
+    const b = simulateMdTrajectory({ targetId: "kras-g12c", ligandId: "sotorasib", solventIonicStrengthM: 0.15 });
+    const salt = simulateMdTrajectory({ targetId: "kras-g12c", ligandId: "sotorasib", solventIonicStrengthM: 0.5 });
+    expect(a).toEqual(b);
+    expect(salt.meanLigandRmsdA).toBeGreaterThan(a.meanLigandRmsdA);
+  });
+
+  it("throws validation errors on invalid MD simulation parameters", () => {
+    expect(() => simulateMdTrajectory({ targetId: "unknown" })).toThrow("Unknown target_id");
+    expect(() => simulateMdTrajectory({ ligandId: "unknown" })).toThrow("Unknown ligand_id");
+    expect(() => simulateMdTrajectory({ steps: 3 })).toThrow("steps must be >= 5");
+    expect(() => simulateMdTrajectory({ durationNs: 0 })).toThrow("duration_ns must be > 0");
+  });
+});
+
+describe("v2.0 1-Compartment Oral PK/PD Pharmacokinetic Dosing Simulator", () => {
+  it("matches exact Python parity for standard 80 mg QD Osimertinib therapeutic window", () => {
+    const pk = simulatePkpdDosing({
+      targetId: "egfr-kinase",
+      ligandId: "osimertinib",
+      doseMg: 80.0,
+      bioavailabilityF: 0.7,
+      halfLifeH: 16.0,
+      vdLiters: 250.0,
+      dosingIntervalH: 24.0,
+      toxicCmaxNm: 1000.0,
+    });
+    expect(pk.curve).toHaveLength(145);
+    expect(pk.doseTimesH).toEqual([0, 24, 48]);
+    expect(pk.dosingStatus).toBe("THERAPEUTIC_WINDOW_LOCK");
+    expect(pk.toxicBreach).toBe(false);
+    expect(pk.cMaxNm).toBeCloseTo(593.99, 1);
+    expect(pk.tMaxH).toBeCloseTo(50.5, 1);
+    expect(pk.cTroughEndNm).toBeCloseTo(243.15, 1);
+    expect(pk.auc0ToEndNmH).toBeCloseTo(25401.6, 0);
+    expect(pk.timeInWindowPct).toBeCloseTo(100.0, 1);
+    expect(pk.meanTargetOccupancyPct).toBeCloseTo(93.1, 1);
+  });
+
+  it("matches exact Python parity for 240 mg QD toxic ceiling breach", () => {
+    const tox = simulatePkpdDosing({
+      targetId: "egfr-kinase",
+      ligandId: "osimertinib",
+      doseMg: 240.0,
+      bioavailabilityF: 0.75,
+      halfLifeH: 16.0,
+      vdLiters: 250.0,
+      toxicCmaxNm: 1000.0,
+    });
+    expect(tox.toxicBreach).toBe(true);
+    expect(tox.dosingStatus).toBe("TOXICITY_BREACH");
+    expect(tox.cMaxNm).toBeCloseTo(1909.24, 1);
+    expect(tox.timeAboveToxicH).toBeCloseTo(42.0, 1);
+  });
+
+  it("matches exact analytical Bateman single-dose concentration including ka == ke limit", () => {
+    const single = simulatePkpdDosing({
+      targetId: "egfr-kinase",
+      ligandId: "osimertinib",
+      doseMg: 80.0,
+      bioavailabilityF: 0.7,
+      halfLifeH: 16.0,
+      vdLiters: 250.0,
+      dosingIntervalH: 72.0,
+      kaPerH: 1.2,
+      durationH: 72.0,
+      steps: 145,
+    });
+    const mw = LIGANDS_SPEC.osimertinib.molecularWeight;
+    const doseNmol = (80.0 / mw) * 1e6;
+    const ke = Math.LN2 / 16.0;
+    const ka = 1.2;
+    const expected4h =
+      ((0.7 * doseNmol) / 250.0) * (ka / (ka - ke)) * (Math.exp(-ke * 4.0) - Math.exp(-ka * 4.0));
+    expect(single.curve[0].concentrationNm).toBe(0);
+    expect(single.curve[8].timeH).toBe(4.0);
+    expect(single.curve[8].concentrationNm).toBeCloseTo(expected4h, 1);
+
+    const eqRes = simulatePkpdDosing({
+      targetId: "egfr-kinase",
+      ligandId: "gefitinib",
+      doseMg: 50.0,
+      bioavailabilityF: 0.6,
+      halfLifeH: Math.LN2 / 1.0,
+      vdLiters: 200.0,
+      dosingIntervalH: 72.0,
+      kaPerH: 1.0,
+      durationH: 24.0,
+      steps: 49,
+    });
+    const gefNmol = (50.0 / LIGANDS_SPEC.gefitinib.molecularWeight) * 1e6;
+    const expected1h = ((0.6 * gefNmol) / 200.0) * Math.exp(-1.0);
+    expect(eqRes.curve[2].concentrationNm).toBeCloseTo(expected1h, 1);
+  });
+
+  it("flags subtherapeutic dosing when plasma stays below target IC50", () => {
+    const low = simulatePkpdDosing({
+      targetId: "egfr-kinase",
+      ligandId: "osimertinib",
+      doseMg: 4.0,
+      bioavailabilityF: 0.4,
+      halfLifeH: 4.0,
+      vdLiters: 350.0,
+      ic50Nm: 50.0,
+      toxicCmaxNm: 1000.0,
+    });
+    expect(low.toxicBreach).toBe(false);
+    expect(low.dosingStatus).toBe("SUBTHERAPEUTIC");
+    expect(low.cMaxNm).toBeLessThan(50.0);
+    expect(low.timeAboveIc50Pct).toBeLessThan(15.0);
+  });
+
+  it("obeys linear dose proportionality and inverse Vd scaling in 1-compartment kinetics", () => {
+    const base = simulatePkpdDosing({ targetId: "sars-mpro", ligandId: "nirmatrelvir", doseMg: 100, vdLiters: 200 });
+    const x2Dose = simulatePkpdDosing({ targetId: "sars-mpro", ligandId: "nirmatrelvir", doseMg: 200, vdLiters: 200 });
+    const x2Vd = simulatePkpdDosing({ targetId: "sars-mpro", ligandId: "nirmatrelvir", doseMg: 100, vdLiters: 400 });
+
+    expect(x2Dose.cMaxNm).toBeCloseTo(base.cMaxNm * 2, 1);
+    expect(x2Dose.auc0ToEndNmH).toBeCloseTo(base.auc0ToEndNmH * 2, 0);
+    expect(x2Vd.cMaxNm).toBeCloseTo(base.cMaxNm * 0.5, 1);
+    expect(x2Vd.auc0ToEndNmH).toBeCloseTo(base.auc0ToEndNmH * 0.5, 0);
+  });
+
+  it("reduces peak Cmax and elevates trough when splitting QD into BID dosing", () => {
+    const qd = simulatePkpdDosing({ targetId: "kras-g12c", ligandId: "sotorasib", doseMg: 120, dosingIntervalH: 24, halfLifeH: 10 });
+    const bid = simulatePkpdDosing({ targetId: "kras-g12c", ligandId: "sotorasib", doseMg: 60, dosingIntervalH: 12, halfLifeH: 10 });
+    expect(qd.doseTimesH).toHaveLength(3);
+    expect(bid.doseTimesH).toHaveLength(6);
+    expect(bid.cMaxNm).toBeLessThan(qd.cMaxNm);
+    expect(bid.cTroughEndNm).toBeGreaterThan(qd.cTroughEndNm);
+  });
+
+  it("validates PK/PD parameter bounds cleanly", () => {
+    expect(() => simulatePkpdDosing({ doseMg: 0 })).toThrow("dose_mg must be > 0");
+    expect(() => simulatePkpdDosing({ bioavailabilityF: 1.5 })).toThrow("bioavailability_f");
+    expect(() => simulatePkpdDosing({ halfLifeH: -1 })).toThrow("half_life_h");
+    expect(() => simulatePkpdDosing({ vdLiters: 0 })).toThrow("vd_liters");
+  });
+
+  it("computes Hill Emax occupancy monotonically with plasma concentration", () => {
+    const lowDose = simulatePkpdDosing({ doseMg: 10, ic50Nm: 100 });
+    const midDose = simulatePkpdDosing({ doseMg: 60, ic50Nm: 100 });
+    const hiDose = simulatePkpdDosing({ doseMg: 150, ic50Nm: 100 });
+    expect(lowDose.meanTargetOccupancyPct).toBeLessThan(midDose.meanTargetOccupancyPct);
+    expect(midDose.meanTargetOccupancyPct).toBeLessThan(hiDose.meanTargetOccupancyPct);
+    expect(hiDose.meanTargetOccupancyPct).toBeLessThanOrEqual(100);
   });
 });
 

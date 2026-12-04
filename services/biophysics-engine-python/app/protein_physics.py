@@ -19,6 +19,9 @@ HBOND_MIN_DIST: float = 2.20
 HBOND_OPT_ENERGY: float = -2.20
 CLASH_DIST_THRESHOLD: float = 2.35
 SEVERE_CLASH_THRESHOLD: float = 2.00
+MD_UNBINDING_RMSD_A: float = 3.50
+MD_PHYSIO_TEMP_K: float = 300.0
+MD_DENAT_TEMP_K: float = 340.0
 
 SecondaryStructure = Literal["HELIX", "SHEET", "LOOP"]
 RamachandranClass = Literal["FAVORED", "ALLOWED", "OUTLIER"]
@@ -1549,4 +1552,396 @@ def export_mmcif(
         serial += 1
     lines.append("#")
     return "\n".join(lines) + "\n"
+
+
+# ---------------------------------------------------------------------------
+# 6. v2.0 Molecular Dynamics (100 ns RMSD & MM-GBSA) & 1-Compartment PK/PD
+# ---------------------------------------------------------------------------
+
+
+def _deterministic_phase_seed(target_id: str, ligand_id: str) -> float:
+    key = f"{target_id}:{ligand_id}"
+    return (sum(ord(ch) for ch in key) % 97) * 0.137
+
+
+def simulate_md_trajectory(
+    target_id: str = "egfr-kinase",
+    ligand_id: str = "osimertinib",
+    temperature_k: float = MD_PHYSIO_TEMP_K,
+    duration_ns: float = 100.0,
+    steps: int = 51,
+    solvent_ionic_strength_m: float = 0.15,
+    offset_x: float = 0.0,
+    offset_y: float = 0.0,
+    offset_z: float = 0.0,
+    torsion_deg: float = 0.0,
+    ph: float = 7.4,
+) -> dict[str, Any]:
+    """Deterministic 100 ns Molecular Dynamics backbone & ligand RMSD (A) and
+    MM-GBSA binding free energy trajectory simulator.
+
+    Models physiological (300 K) equilibrium vs thermal denaturation stress (340 K),
+    cooperative Arrhenius unbinding transitions, steric-clash pocket ejection, and
+    flags ligand dissociation whenever ligand RMSD exceeds 3.50 A.
+    """
+    if target_id not in TARGETS_SPEC:
+        raise ValueError(f"Unknown target_id: {target_id}")
+    if ligand_id not in LIGANDS_SPEC:
+        raise ValueError(f"Unknown ligand_id: {ligand_id}")
+    if steps < 5:
+        raise ValueError("steps must be >= 5")
+    if duration_ns <= 0.0:
+        raise ValueError("duration_ns must be > 0")
+
+    structure = generate_protein_structure(target_id)
+    ligand = LIGANDS_SPEC[ligand_id]
+    docking = evaluate_docking(
+        target_id=target_id,
+        ligand_id=ligand_id,
+        offset_x=offset_x,
+        offset_y=offset_y,
+        offset_z=offset_z,
+        torsion_deg=torsion_deg,
+        temperature_k=temperature_k,
+        ph=ph,
+    )
+
+    base_dg = float(docking["deltaGKcalMol"])
+    mean_plddt = float(structure["meanPlddt"])
+    hbond_count = int(docking["hbondCount"])
+    clash_count = int(docking["clashCount"])
+
+    kt_factor = temperature_k / MD_PHYSIO_TEMP_K
+    rigidity = max(0.25, (100.0 - mean_plddt) / 20.0)
+    lock_strength = max(0.0, -base_dg)
+    phase_seed = _deterministic_phase_seed(target_id, ligand_id)
+
+    # Effective thermal melting midpoint modulated by binding free energy lock
+    tm_eff = 320.0 + 0.65 * min(14.0, lock_strength)
+    denat_frac = 1.0 / (1.0 + math.exp(-(temperature_k - tm_eff) / 4.2))
+    t_mid = max(18.0, 52.0 - 0.85 * max(0.0, temperature_k - 320.0))
+    sig_zero = 1.0 / (1.0 + math.exp(t_mid / 8.5))
+
+    unfold_rate = ((temperature_k - 315.0) / 25.0) ** 1.65 if temperature_k > 315.0 else 0.0
+    lig_eq_base = 0.82 + max(0.0, (12.5 - lock_strength) * 0.22) + 0.055 * float(ligand["rotatableBonds"])
+    weak_drift_rate = max(0.0, 8.5 - lock_strength) * 0.42
+    temp_excess = max(0.0, (temperature_k - MD_PHYSIO_TEMP_K) / 40.0)
+    ionic_shift = 0.14 * abs(solvent_ionic_strength_m - 0.15)
+
+    frames: list[dict[str, Any]] = []
+    unbinding_time_ns: float | None = None
+
+    for idx in range(steps):
+        t_ns = (duration_ns * idx) / (steps - 1)
+        if idx == 0:
+            bb_rmsd = 0.0
+            lig_rmsd = 0.0
+            contact_retention = 1.0 if clash_count == 0 else 0.25
+            mmgbsa = base_dg
+        else:
+            eq_bb = 1.0 - math.exp(-t_ns / 14.0)
+            bb_base = (1.10 + 0.34 * rigidity) * eq_bb
+            bb_drift = 1.85 * unfold_rate * ((t_ns / 100.0) ** 1.35)
+            fluct_bb = (
+                (0.085 * kt_factor)
+                * (0.65 * math.sin(0.37 * t_ns + phase_seed) + 0.35 * math.cos(0.91 * t_ns + 1.4 * phase_seed))
+                * (1.0 - math.exp(-t_ns / 4.0))
+            )
+            bb_rmsd = max(0.05, bb_base + bb_drift + fluct_bb)
+
+            eq_lig = 1.0 - math.exp(-t_ns / 10.0)
+            clash_eject = (
+                (2.85 + 0.45 * min(clash_count, 8)) * (1.0 - math.exp(-t_ns / 12.0))
+                if clash_count > 0
+                else 0.0
+            )
+            weak_drift = weak_drift_rate * (t_ns / 100.0)
+            sig_t = 1.0 / (1.0 + math.exp(-(t_ns - t_mid) / 8.5))
+            unbind_progress = max(0.0, (sig_t - sig_zero) / max(1e-6, 1.0 - sig_zero))
+            thermal_unbind = (
+                5.40 * denat_frac * unbind_progress
+                + 0.85 * temp_excess * (1.0 - math.exp(-t_ns / 18.0))
+            )
+            ionic_term = ionic_shift * (1.0 - math.exp(-t_ns / 20.0))
+            fluct_lig = (
+                (0.105 * kt_factor * (1.0 + 1.35 * denat_frac))
+                * (0.60 * math.sin(0.51 * t_ns + 0.7 * phase_seed) + 0.40 * math.cos(1.13 * t_ns + 2.1 * phase_seed))
+                * (1.0 - math.exp(-t_ns / 3.0))
+            )
+            lig_rmsd = max(
+                0.05,
+                lig_eq_base * eq_lig + clash_eject + weak_drift + thermal_unbind + ionic_term + fluct_lig,
+            )
+
+            contact_retention = math.exp(-max(0.0, lig_rmsd - 1.65) / 2.20)
+            if base_dg < 0.0:
+                mmgbsa = (
+                    base_dg * contact_retention
+                    + 0.32 * max(0.0, lig_rmsd - 2.0)
+                    + 0.26 * math.sin(0.43 * t_ns + phase_seed) * kt_factor
+                )
+            else:
+                mmgbsa = base_dg * math.exp(-t_ns / 22.0) + 0.40 * math.sin(0.43 * t_ns + phase_seed)
+
+        occ_pct = max(0.0, min(100.0, (hbond_count / 5.0) * 100.0 * contact_retention * (1.0 - 0.12 * denat_frac)))
+        bb_r = _r(bb_rmsd, 3)
+        lig_r = _r(lig_rmsd, 3)
+        mmgbsa_r = _r(mmgbsa, 3)
+        occ_r = _r(occ_pct, 1)
+
+        if lig_r > MD_UNBINDING_RMSD_A and unbinding_time_ns is None:
+            unbinding_time_ns = _r(t_ns, 2)
+
+        frames.append(
+            {
+                "timeNs": _r(t_ns, 2),
+                "backboneRmsdA": bb_r,
+                "ligandRmsdA": lig_r,
+                "mmgbsaKcalMol": mmgbsa_r,
+                "hbondOccupancyPct": occ_r,
+            }
+        )
+
+    post_eq = frames[1:] if len(frames) > 1 else frames
+    mean_bb = _r(sum(f["backboneRmsdA"] for f in post_eq) / len(post_eq), 3)
+    max_bb = _r(max(f["backboneRmsdA"] for f in frames), 3)
+    mean_lig = _r(sum(f["ligandRmsdA"] for f in post_eq) / len(post_eq), 3)
+    max_lig = _r(max(f["ligandRmsdA"] for f in frames), 3)
+    final_lig = frames[-1]["ligandRmsdA"]
+    mean_mmgbsa = _r(sum(f["mmgbsaKcalMol"] for f in post_eq) / len(post_eq), 3)
+    final_mmgbsa = frames[-1]["mmgbsaKcalMol"]
+    mean_hbond_occ = _r(sum(f["hbondOccupancyPct"] for f in post_eq) / len(post_eq), 1)
+
+    ligand_unbound = max_lig > MD_UNBINDING_RMSD_A
+    if ligand_unbound:
+        stability_class = "LIGAND_UNBOUND"
+    elif max_lig > 2.40:
+        stability_class = "METASTABLE_DRIFT"
+    else:
+        stability_class = "THERMALLY_STABLE"
+
+    residence_score = _r(
+        max(0.0, min(100.0, 100.0 * math.exp(-max(0.0, max_lig - 1.35) / 2.60) * (0.55 + 0.45 * mean_hbond_occ / 100.0))),
+        1,
+    )
+
+    return {
+        "targetId": target_id,
+        "ligandId": ligand_id,
+        "ligandName": ligand["name"],
+        "temperatureK": _r(temperature_k, 2),
+        "durationNs": _r(duration_ns, 2),
+        "solventIonicStrengthM": _r(solvent_ionic_strength_m, 3),
+        "meltingMidpointK": _r(tm_eff, 2),
+        "unbindingThresholdA": MD_UNBINDING_RMSD_A,
+        "initialDeltaGKcalMol": _r(base_dg, 3),
+        "meanBackboneRmsdA": mean_bb,
+        "maxBackboneRmsdA": max_bb,
+        "meanLigandRmsdA": mean_lig,
+        "maxLigandRmsdA": max_lig,
+        "finalLigandRmsdA": final_lig,
+        "meanMmgbsaKcalMol": mean_mmgbsa,
+        "finalMmgbsaKcalMol": final_mmgbsa,
+        "meanHbondOccupancyPct": mean_hbond_occ,
+        "ligandUnbound": ligand_unbound,
+        "unbindingTimeNs": unbinding_time_ns,
+        "residenceStabilityScore": residence_score,
+        "stabilityClass": stability_class,
+        "frames": frames,
+    }
+
+
+def _single_oral_dose_concentration_nm(
+    tau_h: float,
+    dose_nmol: float,
+    bioavailability_f: float,
+    vd_liters: float,
+    ka_per_h: float,
+    ke_per_h: float,
+) -> float:
+    """1-Compartment oral Bateman equation for plasma concentration (nM) at elapsed time tau_h."""
+    if tau_h <= 0.0:
+        return 0.0
+    scale = (bioavailability_f * dose_nmol) / vd_liters
+    if abs(ka_per_h - ke_per_h) < 1e-4:
+        return max(0.0, scale * ke_per_h * tau_h * math.exp(-ke_per_h * tau_h))
+    return max(0.0, scale * (ka_per_h / (ka_per_h - ke_per_h)) * (math.exp(-ke_per_h * tau_h) - math.exp(-ka_per_h * tau_h)))
+
+
+def simulate_pkpd_dosing(
+    target_id: str = "egfr-kinase",
+    ligand_id: str = "osimertinib",
+    dose_mg: float = 80.0,
+    bioavailability_f: float = 0.70,
+    half_life_h: float = 16.0,
+    vd_liters: float = 250.0,
+    dosing_interval_h: float = 24.0,
+    ka_per_h: float = 1.20,
+    duration_h: float = 72.0,
+    ic50_nm: float | None = None,
+    toxic_cmax_nm: float = 1000.0,
+    steps: int = 145,
+) -> dict[str, Any]:
+    """1-Compartment oral pharmacokinetic (Bateman multi-dose superposition) and
+    Hill Emax pharmacodynamic target occupancy simulator over a 72-hour horizon.
+    """
+    if target_id not in TARGETS_SPEC:
+        raise ValueError(f"Unknown target_id: {target_id}")
+    if ligand_id not in LIGANDS_SPEC:
+        raise ValueError(f"Unknown ligand_id: {ligand_id}")
+    if dose_mg <= 0.0:
+        raise ValueError("dose_mg must be > 0")
+    if not (0.0 < bioavailability_f <= 1.0):
+        raise ValueError("bioavailability_f must be in (0, 1]")
+    if half_life_h <= 0.0:
+        raise ValueError("half_life_h must be > 0")
+    if vd_liters <= 0.0:
+        raise ValueError("vd_liters must be > 0")
+    if dosing_interval_h <= 0.0:
+        raise ValueError("dosing_interval_h must be > 0")
+    if ka_per_h <= 0.0:
+        raise ValueError("ka_per_h must be > 0")
+    if toxic_cmax_nm <= 0.0:
+        raise ValueError("toxic_cmax_nm must be > 0")
+    if steps < 10:
+        raise ValueError("steps must be >= 10")
+
+    ligand = LIGANDS_SPEC[ligand_id]
+    docking = evaluate_docking(target_id=target_id, ligand_id=ligand_id)
+    docking_kd_nm = float(docking["kdNm"])
+
+    # Derive cellular IC50 floor from docking Kd when not explicitly overridden
+    effective_ic50_nm = (
+        float(ic50_nm)
+        if ic50_nm is not None
+        else _r(max(15.0, min(5000.0, docking_kd_nm * 25.0)), 2)
+    )
+    if effective_ic50_nm <= 0.0:
+        raise ValueError("ic50_nm must be > 0")
+
+    mw = float(ligand["molecularWeight"])
+    dose_nmol = (dose_mg / mw) * 1e6
+    ke_per_h = math.log(2.0) / half_life_h
+    clearance_l_h = ke_per_h * vd_liters
+
+    # Precompute dose administration times strictly before horizon end
+    dose_times_h: list[float] = []
+    t_admin = 0.0
+    while t_admin < duration_h - 1e-9:
+        dose_times_h.append(_r(t_admin, 2))
+        t_admin += dosing_interval_h
+
+    dt_h = duration_h / (steps - 1)
+    curve: list[dict[str, Any]] = []
+    c_max_nm = 0.0
+    t_max_h = 0.0
+    auc_nm_h = 0.0
+    above_ic50_steps = 0
+    in_window_steps = 0
+    above_toxic_steps = 0
+    occ_sum = 0.0
+    prev_c = 0.0
+
+    for idx in range(steps):
+        t_h = idx * dt_h
+        c_nm = 0.0
+        for td in dose_times_h:
+            if t_h >= td:
+                c_nm += _single_oral_dose_concentration_nm(
+                    t_h - td,
+                    dose_nmol,
+                    bioavailability_f,
+                    vd_liters,
+                    ka_per_h,
+                    ke_per_h,
+                )
+
+        if idx > 0:
+            auc_nm_h += 0.5 * (prev_c + c_nm) * dt_h
+        prev_c = c_nm
+
+        if c_nm > c_max_nm:
+            c_max_nm = c_nm
+            t_max_h = t_h
+
+        occupancy_pct = (100.0 * c_nm) / (effective_ic50_nm + c_nm) if c_nm > 0.0 else 0.0
+        above_ic50 = c_nm >= effective_ic50_nm
+        above_toxic = c_nm > toxic_cmax_nm
+        in_window = above_ic50 and (not above_toxic)
+
+        if idx > 0:
+            if above_ic50:
+                above_ic50_steps += 1
+            if in_window:
+                in_window_steps += 1
+            if above_toxic:
+                above_toxic_steps += 1
+            occ_sum += occupancy_pct
+
+        curve.append(
+            {
+                "timeH": _r(t_h, 2),
+                "concentrationNm": _r(c_nm, 2),
+                "targetOccupancyPct": _r(occupancy_pct, 1),
+                "inWindow": in_window,
+                "aboveToxic": above_toxic,
+            }
+        )
+
+    eval_steps = max(1, steps - 1)
+    time_above_ic50_h = _r(above_ic50_steps * dt_h, 2)
+    time_above_ic50_pct = _r(100.0 * above_ic50_steps / eval_steps, 1)
+    time_in_window_h = _r(in_window_steps * dt_h, 2)
+    time_in_window_pct = _r(100.0 * in_window_steps / eval_steps, 1)
+    time_above_toxic_h = _r(above_toxic_steps * dt_h, 2)
+    mean_occ_pct = _r(occ_sum / eval_steps, 1)
+    c_trough_end = curve[-1]["concentrationNm"]
+    toxic_breach = c_max_nm > toxic_cmax_nm
+    therapeutic_index = _r(toxic_cmax_nm / effective_ic50_nm, 2)
+
+    if toxic_breach:
+        dosing_status = "TOXICITY_BREACH"
+    elif time_in_window_pct >= 75.0:
+        dosing_status = "THERAPEUTIC_WINDOW_LOCK"
+    elif time_above_ic50_pct >= 35.0:
+        dosing_status = "PARTIAL_COVERAGE"
+    else:
+        dosing_status = "SUBTHERAPEUTIC"
+
+    return {
+        "targetId": target_id,
+        "ligandId": ligand_id,
+        "ligandName": ligand["name"],
+        "molecularWeight": mw,
+        "parameters": {
+            "doseMg": _r(dose_mg, 2),
+            "bioavailabilityF": _r(bioavailability_f, 3),
+            "halfLifeH": _r(half_life_h, 2),
+            "vdLiters": _r(vd_liters, 2),
+            "dosingIntervalH": _r(dosing_interval_h, 2),
+            "kaPerH": _r(ka_per_h, 3),
+            "durationH": _r(duration_h, 2),
+            "ic50Nm": _r(effective_ic50_nm, 2),
+            "toxicCmaxNm": _r(toxic_cmax_nm, 2),
+        },
+        "dockingKdNm": _r(docking_kd_nm, 4),
+        "kePerH": _r(ke_per_h, 4),
+        "clearanceLPerH": _r(clearance_l_h, 3),
+        "doseTimesH": dose_times_h,
+        "cMaxNm": _r(c_max_nm, 2),
+        "tMaxH": _r(t_max_h, 2),
+        "cTroughEndNm": c_trough_end,
+        "auc0ToEndNmH": _r(auc_nm_h, 1),
+        "timeAboveIc50H": time_above_ic50_h,
+        "timeAboveIc50Pct": time_above_ic50_pct,
+        "timeInWindowH": time_in_window_h,
+        "timeInWindowPct": time_in_window_pct,
+        "timeAboveToxicH": time_above_toxic_h,
+        "meanTargetOccupancyPct": mean_occ_pct,
+        "therapeuticIndexRatio": therapeutic_index,
+        "toxicBreach": toxic_breach,
+        "dosingStatus": dosing_status,
+        "curve": curve,
+    }
+
 

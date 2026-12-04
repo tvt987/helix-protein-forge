@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from "react";
 import { AdmetGauge } from "./components/AdmetGauge";
+import { MdPkpdLab } from "./components/MdPkpdLab";
 import { MutationLab } from "./components/MutationLab";
 import { ProteinViewport3D } from "./components/ProteinViewport3D";
 import { RamachandranPlot } from "./components/RamachandranPlot";
@@ -13,8 +14,9 @@ import {
   listLigands,
   listTargets,
 } from "./engines/proteinEngine";
+import { Locale, TRANSLATIONS } from "./i18n/translations";
 
-type WorkbenchTab = "DOCKING" | "RAMACHANDRAN" | "ADMET";
+type WorkbenchTab = "DOCKING" | "RAMACHANDRAN" | "ADMET" | "MD_PKPD";
 
 function formatKd(kdNm: number): string {
   if (kdNm < 1.0) return `${(kdNm * 1000).toFixed(0)} pM`;
@@ -28,6 +30,7 @@ export const App: React.FC = () => {
   const targets = useMemo(() => listTargets(), []);
   const ligands = useMemo(() => listLigands(), []);
 
+  const [locale, setLocale] = useState<Locale>("en");
   const [activeTab, setActiveTab] = useState<WorkbenchTab>("DOCKING");
   const [targetId, setTargetId] = useState<string>("egfr-kinase");
   const [ligandId, setLigandId] = useState<string>("osimertinib");
@@ -60,6 +63,7 @@ export const App: React.FC = () => {
     };
   });
 
+  const t = TRANSLATIONS[locale];
   const structure = useMemo(() => generateProteinStructure(targetId), [targetId]);
   const activeLigand = LIGANDS_SPEC[ligandId];
 
@@ -144,12 +148,12 @@ export const App: React.FC = () => {
   };
 
   const energyTerms = [
-    { label: "Directional H-Bonds", val: docking.energyBreakdown.hbondKcalMol, max: 12 },
-    { label: "Lennard-Jones vdW", val: docking.energyBreakdown.vdwKcalMol, max: 6 },
-    { label: "Hydrophobic Burial", val: docking.energyBreakdown.hydrophobicKcalMol, max: 4 },
-    { label: "Electrostatic / pH", val: docking.energyBreakdown.electrostaticKcalMol, max: 3 },
-    { label: "Torsional Entropy", val: docking.energyBreakdown.torsionalPenaltyKcalMol, max: 4 },
-    { label: "Steric Clash Wall", val: docking.energyBreakdown.clashPenaltyKcalMol, max: 25 },
+    { label: t.energyHbond, val: docking.energyBreakdown.hbondKcalMol, max: 12 },
+    { label: t.energyVdw, val: docking.energyBreakdown.vdwKcalMol, max: 6 },
+    { label: t.energyHydrophobic, val: docking.energyBreakdown.hydrophobicKcalMol, max: 4 },
+    { label: t.energyElectrostatic, val: docking.energyBreakdown.electrostaticKcalMol, max: 3 },
+    { label: t.energyTorsional, val: docking.energyBreakdown.torsionalPenaltyKcalMol, max: 4 },
+    { label: t.energyClashWall, val: docking.energyBreakdown.clashPenaltyKcalMol, max: 25 },
   ];
 
   const isClash = docking.bindingState === "STERIC_CLASH";
@@ -165,48 +169,67 @@ export const App: React.FC = () => {
             <span className="mark-bar b3" />
           </div>
           <div>
-            <div className="micro-label">COMPUTATIONAL STRUCTURAL BIOLOGY STUDIO // V1.0</div>
+            <div className="micro-label">{t.mastheadMicro}</div>
             <h1 className="brand-title">Helix Protein Forge</h1>
           </div>
         </div>
 
-        <div className="header-selectors">
-          <label className="header-select-group">
-            <span className="micro-label">THERAPEUTIC TARGET</span>
-            <select
-              className="select-input"
-              value={targetId}
-              onChange={(e) => handleSelectTarget(e.target.value)}
-            >
-              {targets.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name} ({t.pdbId})
-                </option>
-              ))}
-            </select>
-          </label>
+        <div className="header-right">
+          <div className="header-selectors">
+            <label className="header-select-group">
+              <span className="micro-label">{t.targetLabel}</span>
+              <select
+                className="select-input"
+                value={targetId}
+                onChange={(e) => handleSelectTarget(e.target.value)}
+              >
+                {targets.map((tgt) => (
+                  <option key={tgt.id} value={tgt.id}>
+                    {tgt.name} ({tgt.pdbId})
+                  </option>
+                ))}
+              </select>
+            </label>
 
-          <label className="header-select-group">
-            <span className="micro-label">SMALL-MOLECULE LIGAND</span>
-            <select
-              className="select-input"
-              value={ligandId}
-              onChange={(e) => handleSelectLigand(e.target.value)}
+            <label className="header-select-group">
+              <span className="micro-label">{t.ligandLabel}</span>
+              <select
+                className="select-input"
+                value={ligandId}
+                onChange={(e) => handleSelectLigand(e.target.value)}
+              >
+                {ligands.map((l) => (
+                  <option key={l.id} value={l.id}>
+                    {l.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          <div className="lang-toggle" role="group" aria-label={t.langToggleAria}>
+            <button
+              type="button"
+              className={`lang-btn ${locale === "en" ? "active" : ""}`}
+              onClick={() => setLocale("en")}
             >
-              {ligands.map((l) => (
-                <option key={l.id} value={l.id}>
-                  {l.name}
-                </option>
-              ))}
-            </select>
-          </label>
+              EN
+            </button>
+            <button
+              type="button"
+              className={`lang-btn ${locale === "vi" ? "active" : ""}`}
+              onClick={() => setLocale("vi")}
+            >
+              VI
+            </button>
+          </div>
         </div>
       </header>
 
       {/* Real-Time Global Telemetry Strip */}
       <section className="telemetry-strip" aria-label="Primary biophysical telemetry">
         <div className={`telemetry-card ${isClash ? "card-clash" : ""}`}>
-          <span className="stat-label">BINDING FREE ENERGY (dG)</span>
+          <span className="stat-label">{t.kpiDgLabel}</span>
           <span className={`telemetry-val ${isClash ? "text-crimson" : "text-teal"}`}>
             {docking.deltaGKcalMol > 0 ? "+" : ""}
             {docking.deltaGKcalMol.toFixed(2)} <small>kcal/mol</small>
@@ -217,7 +240,7 @@ export const App: React.FC = () => {
         </div>
 
         <div className="telemetry-card">
-          <span className="stat-label">THERMODYNAMIC Kd / pKd</span>
+          <span className="stat-label">{t.kpiKdLabel}</span>
           <span className={`telemetry-val ${isClash ? "text-crimson" : "text-cobalt"}`}>
             {formatKd(docking.kdNm)}
           </span>
@@ -227,19 +250,20 @@ export const App: React.FC = () => {
         </div>
 
         <div className="telemetry-card">
-          <span className="stat-label">ALPHAFOLD MEAN pLDDT</span>
+          <span className="stat-label">{t.kpiPlddtLabel}</span>
           <span className="telemetry-val text-cobalt">
             {structure.meanPlddt.toFixed(1)} <small>/ 100</small>
           </span>
           <span className="stat-sub">
-            {structure.residueCount} res | {structure.ramachandranSummary.favoredPct.toFixed(1)}% Rama favored
+            {structure.residueCount} {t.resUnit} | {structure.ramachandranSummary.favoredPct.toFixed(1)}%{" "}
+            {t.ramaFavoredSub}
           </span>
         </div>
 
         <div className="telemetry-card">
-          <span className="stat-label">NON-BONDED CONTACTS</span>
+          <span className="stat-label">{t.kpiContactsLabel}</span>
           <span className={`telemetry-val ${docking.clashCount > 0 ? "text-crimson" : "text-teal"}`}>
-            {docking.hbondCount} H-Bonds / {docking.clashCount} Clashes
+            {docking.hbondCount} {t.hbondsWord} / {docking.clashCount} {t.clashesWord}
           </span>
           <span className="stat-sub">
             PDB {structure.pdbId} | UniProt {structure.uniprotId}
@@ -247,40 +271,47 @@ export const App: React.FC = () => {
         </div>
 
         <div className="telemetry-card">
-          <span className="stat-label">LIPINSKI RO5 &amp; QED</span>
+          <span className="stat-label">{t.kpiAdmetLabel}</span>
           <span
             className={`telemetry-val ${admetSummary.lipinskiPass ? "text-teal" : "text-crimson"}`}
           >
-            {admetSummary.lipinskiPass ? "PASS" : "bRo5 FAIL"} ({admetSummary.lipinskiViolations}v)
+            {admetSummary.lipinskiPass ? t.ro5Pass : t.ro5Fail} ({admetSummary.lipinskiViolations}v)
           </span>
           <span className="stat-sub">
-            QED {admetSummary.qedScore.toFixed(3)} | {admetSummary.bbbPermeability.replace("_", " ")}
+            QED {admetSummary.qedScore.toFixed(3)} | {admetSummary.bbbPermeability.replace(/_/g, " ")}
           </span>
         </div>
       </section>
 
-      {/* Workbench Navigation Tabs */}
+      {/* Workbench Navigation Tabs (4 Deep Scientific Labs) */}
       <nav className="workbench-tabs" aria-label="Studio workbenches">
         <button
           type="button"
           className={`tab-btn ${activeTab === "DOCKING" ? "active" : ""}`}
           onClick={() => setActiveTab("DOCKING")}
         >
-          01 // 3D FOLDING pLDDT &amp; MOLECULAR DOCKING
+          {t.tab1}
         </button>
         <button
           type="button"
           className={`tab-btn ${activeTab === "RAMACHANDRAN" ? "active" : ""}`}
           onClick={() => setActiveTab("RAMACHANDRAN")}
         >
-          02 // RAMACHANDRAN TORSION &amp; MUTATION ddG LAB
+          {t.tab2}
         </button>
         <button
           type="button"
           className={`tab-btn ${activeTab === "ADMET" ? "active" : ""}`}
           onClick={() => setActiveTab("ADMET")}
         >
-          03 // ADMET LIPINSKI RULE-OF-5 &amp; PDB EXPORT
+          {t.tab3}
+        </button>
+        <button
+          type="button"
+          className={`tab-btn ${activeTab === "MD_PKPD" ? "active" : ""}`}
+          onClick={() => setActiveTab("MD_PKPD")}
+        >
+          {t.tab4}
         </button>
       </nav>
 
@@ -295,6 +326,7 @@ export const App: React.FC = () => {
                 docking={docking}
                 selectedResSeq={selectedResSeq}
                 onSelectResidue={(seq) => setSelectedResSeq(seq)}
+                locale={locale}
               />
 
               <div className="panel-card target-brief">
@@ -306,9 +338,7 @@ export const App: React.FC = () => {
                 </div>
                 <p className="card-desc">{structure.description}</p>
                 <p className="card-desc-muted">
-                  Active Ligand Mechanism: {activeLigand.mechanism}. Click any C-alpha or pocket
-                  sidechain sphere in 3D to synchronize residue inspection with the Ramachandran and
-                  Mutation ddG labs.
+                  {t.activeLigandMech}: {activeLigand.mechanism}. {t.clickResidueHint}
                 </p>
               </div>
             </div>
@@ -318,34 +348,34 @@ export const App: React.FC = () => {
               <div className="panel-card">
                 <div className="card-header">
                   <div>
-                    <div className="micro-label">VINA-INSPIRED POSE CONSOLE</div>
-                    <h3 className="card-title">Ligand Translation, Torsion &amp; Buffer</h3>
+                    <div className="micro-label">{t.poseConsoleMicro}</div>
+                    <h3 className="card-title">{t.poseConsoleTitle}</h3>
                   </div>
                 </div>
 
                 <div className="pose-presets">
                   <button type="button" className="preset-btn" onClick={() => applyPosePreset("OPTIMAL")}>
-                    OPTIMAL LOCK
+                    {t.presetOptimal}
                   </button>
                   <button
                     type="button"
                     className="preset-btn preset-danger"
                     onClick={() => applyPosePreset("CLASH")}
                   >
-                    INDUCE CLASH
+                    {t.presetClash}
                   </button>
                   <button type="button" className="preset-btn" onClick={() => applyPosePreset("TORSION")}>
-                    TWIST 90 DEG
+                    {t.presetTorsion}
                   </button>
                   <button type="button" className="preset-btn" onClick={() => applyPosePreset("DISSOCIATED")}>
-                    EJECT LIGAND
+                    {t.presetEject}
                   </button>
                 </div>
 
                 <div className="sliders-stack">
                   <label className="slider-row">
                     <div className="slider-head">
-                      <span>Ligand Offset X (Angstrom)</span>
+                      <span>{t.offsetX}</span>
                       <strong className="mono">{offsetX.toFixed(2)} A</strong>
                     </div>
                     <input
@@ -360,7 +390,7 @@ export const App: React.FC = () => {
 
                   <label className="slider-row">
                     <div className="slider-head">
-                      <span>Ligand Offset Y (Angstrom)</span>
+                      <span>{t.offsetY}</span>
                       <strong className="mono">{offsetY.toFixed(2)} A</strong>
                     </div>
                     <input
@@ -375,7 +405,7 @@ export const App: React.FC = () => {
 
                   <label className="slider-row">
                     <div className="slider-head">
-                      <span>Ligand Offset Z (Angstrom)</span>
+                      <span>{t.offsetZ}</span>
                       <strong className="mono">{offsetZ.toFixed(2)} A</strong>
                     </div>
                     <input
@@ -390,7 +420,7 @@ export const App: React.FC = () => {
 
                   <label className="slider-row">
                     <div className="slider-head">
-                      <span>Conformational Torsion Angle</span>
+                      <span>{t.torsionAngle}</span>
                       <strong className="mono">{torsionDeg.toFixed(0)} deg</strong>
                     </div>
                     <input
@@ -406,7 +436,7 @@ export const App: React.FC = () => {
                   <div className="dual-sliders-inline">
                     <label className="slider-row">
                       <div className="slider-head">
-                        <span>Buffer pH</span>
+                        <span>{t.bufferPh}</span>
                         <strong className="mono">{ph.toFixed(1)}</strong>
                       </div>
                       <input
@@ -421,7 +451,7 @@ export const App: React.FC = () => {
 
                     <label className="slider-row">
                       <div className="slider-head">
-                        <span>Temperature</span>
+                        <span>{t.temperature}</span>
                         <strong className="mono">{temperatureK.toFixed(1)} K</strong>
                       </div>
                       <input
@@ -439,7 +469,7 @@ export const App: React.FC = () => {
 
               {/* Energy Term Decomposition */}
               <div className="panel-card">
-                <div className="micro-label">ENERGY TERM DECOMPOSITION (KCAL/MOL)</div>
+                <div className="micro-label">{t.energyDecompMicro}</div>
                 <div className="energy-bars">
                   {energyTerms.map((term) => {
                     const pct = Math.min(100, (Math.abs(term.val) / term.max) * 100);
@@ -472,8 +502,8 @@ export const App: React.FC = () => {
               <div className="panel-card">
                 <div className="micro-label">
                   {docking.clashes.length > 0
-                    ? `STERIC CLASH ALERTS (${docking.clashCount} OVERLAPS < 2.35 A)`
-                    : `ACTIVE HYDROGEN-BOND BRIDGES (${docking.hbondCount})`}
+                    ? `${t.clashAlertsMicro} (${docking.clashCount})`
+                    : `${t.activeHbondsMicro} (${docking.hbondCount})`}
                 </div>
 
                 {docking.clashes.length > 0 ? (
@@ -506,10 +536,7 @@ export const App: React.FC = () => {
                     ))}
                   </div>
                 ) : (
-                  <div className="empty-state">
-                    No directional hydrogen bonds within 3.50 A cutoff. Re-center ligand to restore
-                    catalytic cleft lock.
-                  </div>
+                  <div className="empty-state">{t.noHbondsEmpty}</div>
                 )}
               </div>
             </div>
@@ -522,6 +549,7 @@ export const App: React.FC = () => {
               structure={structure}
               selectedResSeq={selectedResSeq}
               onSelectResidue={(seq) => setSelectedResSeq(seq)}
+              locale={locale}
             />
             <MutationLab
               structure={structure}
@@ -529,6 +557,7 @@ export const App: React.FC = () => {
               mutantAa={mutantAa}
               onSelectResidue={(seq) => setSelectedResSeq(seq)}
               onSelectMutantAa={(aa) => setMutantAa(aa)}
+              locale={locale}
             />
           </div>
         )}
@@ -540,13 +569,25 @@ export const App: React.FC = () => {
             customDescriptors={admetInput}
             onChangeDescriptors={setAdmetInput}
             onSyncFromLigand={() => syncAdmetFromLigand(ligandId)}
+            locale={locale}
+          />
+        )}
+
+        {activeTab === "MD_PKPD" && (
+          <MdPkpdLab
+            structure={structure}
+            activeLigand={activeLigand}
+            docking={docking}
+            dockingParams={dockingParams}
+            admet={admetSummary}
+            locale={locale}
           />
         )}
       </main>
 
       <footer className="lab-footer">
-        <span>HELIX PROTEIN FORGE // DETERMINISTIC BIOPHYSICS ENGINE (PYTHON 3.12 FASTAPI + TS TWIN)</span>
-        <span>ARCHITECTED BY TRUONG VAN TINH // CAMBRIDGE STRUCTURAL LAB DAYLIGHT</span>
+        <span>{t.footerLeft}</span>
+        <span>{t.footerRight}</span>
       </footer>
     </div>
   );

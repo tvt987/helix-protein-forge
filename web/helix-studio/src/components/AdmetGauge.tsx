@@ -7,6 +7,7 @@ import {
   exportMmCif,
   exportPdb,
 } from "../engines/proteinEngine";
+import { Locale, TRANSLATIONS } from "../i18n/translations";
 
 interface AdmetGaugeProps {
   activeLigand: LigandSpec;
@@ -14,6 +15,7 @@ interface AdmetGaugeProps {
   customDescriptors: AdmetInput;
   onChangeDescriptors: (next: AdmetInput) => void;
   onSyncFromLigand: () => void;
+  locale: Locale;
 }
 
 function triggerFileDownload(filename: string, content: string, mimeType: string): void {
@@ -34,7 +36,9 @@ export const AdmetGauge: React.FC<AdmetGaugeProps> = ({
   customDescriptors,
   onChangeDescriptors,
   onSyncFromLigand,
+  locale,
 }) => {
+  const t = TRANSLATIONS[locale];
   const [exportFormat, setExportFormat] = useState<"pdb" | "mmcif">("pdb");
   const [downloadNotice, setDownloadNotice] = useState<string | null>(null);
 
@@ -45,11 +49,11 @@ export const AdmetGauge: React.FC<AdmetGaugeProps> = ({
     [exportFormat, dockingParams],
   );
 
-  // 5-axis normalized radar coordinates (1.0 = threshold ceiling, clamped at 1.45 for violations)
+  // 5-axis normalized radar coordinates in spacious 304x276 viewBox
   const radarAxes = useMemo(() => {
-    const cx = 140;
-    const cy = 132;
-    const maxR = 88;
+    const cx = 152;
+    const cy = 138;
+    const maxR = 86;
     return admet.rules.map((rule, idx) => {
       const angle = -Math.PI / 2 + (idx * 2 * Math.PI) / admet.rules.length;
       const ratio = Math.min(1.45, Math.max(0.08, rule.value / rule.threshold));
@@ -62,8 +66,8 @@ export const AdmetGauge: React.FC<AdmetGaugeProps> = ({
         y: cy + rScaled * Math.sin(angle),
         tx: cx + thresholdR * Math.cos(angle),
         ty: cy + thresholdR * Math.sin(angle),
-        lx: cx + (maxR + 22) * Math.cos(angle),
-        ly: cy + (maxR + 18) * Math.sin(angle),
+        lx: cx + (maxR + 24) * Math.cos(angle),
+        ly: cy + (maxR + 20) * Math.sin(angle),
       };
     });
   }, [admet.rules]);
@@ -81,6 +85,7 @@ export const AdmetGauge: React.FC<AdmetGaugeProps> = ({
   const handleDownloadAdmetJson = () => {
     const payload = JSON.stringify(
       {
+        schemaVersion: "2.0.0",
         exportedAt: new Date().toISOString(),
         targetId: dockingParams.targetId,
         ligandId: dockingParams.ligandId,
@@ -100,35 +105,40 @@ export const AdmetGauge: React.FC<AdmetGaugeProps> = ({
       <div className="panel-card">
         <div className="card-header">
           <div>
-            <div className="micro-label">MEDICINAL CHEMISTRY FILTERING</div>
-            <h3 className="card-title">Lipinski Rule-of-5, Veber &amp; Bickerton QED Gauge</h3>
+            <div className="micro-label">{t.admetMicro}</div>
+            <h3 className="card-title">{t.admetTitle}</h3>
           </div>
           <div className="toolbar-group">
             <button type="button" className="cam-btn" onClick={onSyncFromLigand}>
-              SYNC FROM {activeLigand.id.toUpperCase()}
+              {t.syncFrom} {activeLigand.id.toUpperCase()}
             </button>
             <span className={`status-pill ${admet.lipinskiPass ? "badge-teal" : "badge-crimson"}`}>
-              {admet.lipinskiPass ? "RO5 COMPLIANT" : `${admet.lipinskiViolations} RO5 VIOLATIONS`}
+              {admet.lipinskiPass
+                ? t.ro5Compliant
+                : `${admet.lipinskiViolations} ${t.ro5ViolationsSuffix}`}
             </span>
           </div>
         </div>
 
         <div className="radar-split">
-          <svg viewBox="0 0 280 264" className="radar-svg" role="img" aria-label="Lipinski 5-axis compliance radar">
-            {/* Concentric reference rings */}
+          <svg
+            viewBox="0 0 304 276"
+            className="radar-svg"
+            role="img"
+            aria-label="Lipinski 5-axis compliance radar"
+          >
             {[0.35, 0.69, 1.0].map((frac, idx) => (
               <circle
                 key={idx}
-                cx={140}
-                cy={132}
-                r={88 * frac}
+                cx={152}
+                cy={138}
+                r={86 * frac}
                 fill="none"
                 stroke="#E2E8F0"
                 strokeWidth={1}
               />
             ))}
 
-            {/* Threshold pentagon (100% Lipinski/Veber ceiling) */}
             <polygon
               points={thresholdPoints}
               fill="none"
@@ -137,20 +147,18 @@ export const AdmetGauge: React.FC<AdmetGaugeProps> = ({
               strokeDasharray="4 3"
             />
 
-            {/* Axis spokes */}
             {radarAxes.map((axis) => (
               <line
                 key={axis.rule.id}
-                x1={140}
-                y1={132}
-                x2={140 + 88 * Math.cos(axis.angle)}
-                y2={132 + 88 * Math.sin(axis.angle)}
+                x1={152}
+                y1={138}
+                x2={152 + 86 * Math.cos(axis.angle)}
+                y2={138 + 86 * Math.sin(axis.angle)}
                 stroke="#CBD5E1"
                 strokeWidth={1}
               />
             ))}
 
-            {/* Compound footprint polygon */}
             <polygon
               points={polygonPoints}
               fill={admet.lipinskiPass ? "#1D4ED8" : "#E11D48"}
@@ -159,7 +167,6 @@ export const AdmetGauge: React.FC<AdmetGaugeProps> = ({
               strokeWidth={2}
             />
 
-            {/* Vertex nodes & axis titles */}
             {radarAxes.map((axis) => (
               <g key={axis.rule.id}>
                 <circle
@@ -179,7 +186,7 @@ export const AdmetGauge: React.FC<AdmetGaugeProps> = ({
 
           <div className="admet-kpis">
             <div className="stat-box">
-              <span className="stat-label">BICKERTON QED SCORE</span>
+              <span className="stat-label">{t.qedScoreLabel}</span>
               <span className={`stat-value ${admet.qedScore >= 0.6 ? "text-cobalt" : "text-amber"}`}>
                 {admet.qedScore.toFixed(3)}
               </span>
@@ -195,15 +202,15 @@ export const AdmetGauge: React.FC<AdmetGaugeProps> = ({
             </div>
 
             <div className="stat-box">
-              <span className="stat-label">BLOOD-BRAIN BARRIER (logBB)</span>
+              <span className="stat-label">{t.bbbLabel}</span>
               <span className="stat-value text-ink">{admet.logBB.toFixed(3)}</span>
-              <span className="stat-sub">{admet.bbbPermeability.replace("_", " ")}</span>
+              <span className="stat-sub">{admet.bbbPermeability.replace(/_/g, " ")}</span>
             </div>
 
             <div className="stat-box">
-              <span className="stat-label">GI ORAL ABSORPTION / BIOAVAIL</span>
+              <span className="stat-label">{t.giBioavailLabel}</span>
               <span className="stat-value text-teal">{admet.bioavailabilityScore.toFixed(2)}</span>
-              <span className="stat-sub">{admet.giAbsorption.replaceAll("_", " ")}</span>
+              <span className="stat-sub">{admet.giAbsorption.replace(/_/g, " ")}</span>
             </div>
           </div>
         </div>
@@ -217,7 +224,7 @@ export const AdmetGauge: React.FC<AdmetGaugeProps> = ({
                 {rule.value} / {rule.threshold} {rule.unit}
               </span>
               <span className={`pill-sm ${rule.passed ? "pill-favored" : "pill-outlier"}`}>
-                {rule.passed ? "PASS" : "VIOLATION"}
+                {rule.passed ? t.passBadge : t.violationBadge}
               </span>
             </div>
           ))}
@@ -227,7 +234,7 @@ export const AdmetGauge: React.FC<AdmetGaugeProps> = ({
         <div className="sliders-grid">
           <label className="slider-row">
             <div className="slider-head">
-              <span>Molecular Weight (Da)</span>
+              <span>{t.mwLabel}</span>
               <strong className="mono">{customDescriptors.molecularWeight.toFixed(1)}</strong>
             </div>
             <input
@@ -244,7 +251,7 @@ export const AdmetGauge: React.FC<AdmetGaugeProps> = ({
 
           <label className="slider-row">
             <div className="slider-head">
-              <span>cLogP Lipophilicity</span>
+              <span>{t.logpLabel}</span>
               <strong className="mono">{customDescriptors.logP.toFixed(2)}</strong>
             </div>
             <input
@@ -261,7 +268,7 @@ export const AdmetGauge: React.FC<AdmetGaugeProps> = ({
 
           <label className="slider-row">
             <div className="slider-head">
-              <span>TPSA Polar Surface (A^2)</span>
+              <span>{t.tpsaLabel}</span>
               <strong className="mono">{customDescriptors.tpsa.toFixed(1)}</strong>
             </div>
             <input
@@ -278,7 +285,7 @@ export const AdmetGauge: React.FC<AdmetGaugeProps> = ({
 
           <label className="slider-row">
             <div className="slider-head">
-              <span>H-Bond Donors / Acceptors</span>
+              <span>{t.hbdHbaLabel}</span>
               <strong className="mono">
                 {customDescriptors.hBondDonors} HBD / {customDescriptors.hBondAcceptors} HBA
               </strong>
@@ -313,8 +320,8 @@ export const AdmetGauge: React.FC<AdmetGaugeProps> = ({
       <div className="panel-card">
         <div className="card-header">
           <div>
-            <div className="micro-label">COORDINATE SERIALIZATION</div>
-            <h3 className="card-title">RCSB PDB / mmCIF Atomic Coordinate Export</h3>
+            <div className="micro-label">{t.exportMicro}</div>
+            <h3 className="card-title">{t.exportTitle}</h3>
           </div>
           <div className="segmented-mini">
             <button
@@ -334,18 +341,14 @@ export const AdmetGauge: React.FC<AdmetGaugeProps> = ({
           </div>
         </div>
 
-        <p className="card-desc">
-          Outputs standards-compliant fixed-column <code>ATOM</code> backbone/sidechain records
-          encoding AlphaFold pLDDT confidence into the B-factor column (cols 61-66), plus docked
-          ligand <code>HETATM</code> and <code>CONECT</code> bond tables at the live 3D pose.
-        </p>
+        <p className="card-desc">{t.exportDesc}</p>
 
         <div className="export-actions">
           <button type="button" className="btn-primary" onClick={handleDownloadStructure}>
-            DOWNLOAD {exportFormat.toUpperCase()} COORDINATES
+            {t.downloadCoordsPrefix} {exportFormat.toUpperCase()}
           </button>
           <button type="button" className="btn-secondary" onClick={handleDownloadAdmetJson}>
-            EXPORT ADMET JSON DOSSIER
+            {t.exportAdmetJson}
           </button>
           {downloadNotice && <span className="mono-chip">{downloadNotice}</span>}
         </div>
@@ -355,7 +358,9 @@ export const AdmetGauge: React.FC<AdmetGaugeProps> = ({
             <span>
               {dockingParams.targetId}_{dockingParams.ligandId}.{exportFormat === "pdb" ? "pdb" : "cif"}
             </span>
-            <span>{structureExportText.trim().split("\n").length} RECORDS</span>
+            <span>
+              {structureExportText.trim().split("\n").length} {t.recordsSuffix}
+            </span>
           </div>
           <pre className="code-preview-pre">{structureExportText}</pre>
         </div>

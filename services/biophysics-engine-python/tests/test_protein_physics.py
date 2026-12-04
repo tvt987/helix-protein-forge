@@ -10,6 +10,9 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.protein_physics import (
     LIGANDS_SPEC,
+    MD_DENAT_TEMP_K,
+    MD_PHYSIO_TEMP_K,
+    MD_UNBINDING_RMSD_A,
     R_KCAL_MOL_K,
     T_STD_K,
     TARGETS_SPEC,
@@ -22,6 +25,8 @@ from app.protein_physics import (
     generate_protein_structure,
     scan_deep_mutational,
     scan_point_mutation,
+    simulate_md_trajectory,
+    simulate_pkpd_dosing,
 )
 
 client = TestClient(app)
@@ -319,6 +324,7 @@ def test_api_health_and_targets() -> None:
     assert r.status_code == 200
     body = r.json()
     assert body["status"] == "ok"
+    assert body["version"] == "2.0.0"
     assert body["targetsLoaded"] == 4
     assert body["ligandsLoaded"] == 5
 
@@ -403,3 +409,293 @@ def test_api_export_structure_pdb_and_mmcif() -> None:
     )
     assert r_cif.status_code == 200
     assert "data_6OIM_HELIX_FORGE" in r_cif.text
+
+
+# ---------------------------------------------------------------------------
+# 7. v2.0 Molecular Dynamics (100 ns RMSD & MM-GBSA) Tests
+# ---------------------------------------------------------------------------
+
+
+def test_md_trajectory_300k_physiological_stable_all_native_complexes() -> None:
+    for tid, spec in TARGETS_SPEC.items():
+        res = simulate_md_trajectory(tid, spec["defaultLigandId"], temperature_k=MD_PHYSIO_TEMP_K)
+        assert len(res["frames"]) == 51
+        assert res["frames"][0]["timeNs"] == 0.0
+        assert res["frames"][0]["backboneRmsdA"] == 0.0
+        assert res["frames"][0]["ligandRmsdA"] == 0.0
+        assert res["frames"][-1]["timeNs"] == 100.0
+        assert res["unbindingThresholdA"] == MD_UNBINDING_RMSD_A
+        assert res["ligandUnbound"] is False
+        assert res["unbindingTimeNs"] is None
+        assert res["stabilityClass"] == "THERMALLY_STABLE"
+        assert res["maxLigandRmsdA"] < 2.2
+        assert res["maxBackboneRmsdA"] < 2.0
+        assert res["meanMmgbsaKcalMol"] <= -10.5
+        assert res["residenceStabilityScore"] >= 75.0
+
+
+def test_md_trajectory_340k_thermal_denaturation_triggers_ligand_unbinding() -> None:
+    phys = simulate_md_trajectory("egfr-kinase", "osimertinib", temperature_k=300.0)
+    hot = simulate_md_trajectory("egfr-kinase", "osimertinib", temperature_k=MD_DENAT_TEMP_K)
+
+    assert phys["ligandUnbound"] is False
+    assert hot["ligandUnbound"] is True
+    assert hot["stabilityClass"] == "LIGAND_UNBOUND"
+    assert hot["maxLigandRmsdA"] > MD_UNBINDING_RMSD_A
+    assert hot["unbindingTimeNs"] is not None
+    assert 10.0 <= hot["unbindingTimeNs"] <= 70.0
+    assert hot["maxBackboneRmsdA"] > phys["maxBackboneRmsdA"] + 1.0
+    assert hot["finalMmgbsaKcalMol"] > phys["finalMmgbsaKcalMol"] + 8.0
+    assert hot["meanHbondOccupancyPct"] < phys["meanHbondOccupancyPct"] - 25.0
+
+
+def test_md_trajectory_310k_human_body_temp_remains_bound() -> None:
+    body = simulate_md_trajectory("sars-mpro", "nirmatrelvir", temperature_k=310.15)
+    assert body["ligandUnbound"] is False
+    assert body["maxLigandRmsdA"] < MD_UNBINDING_RMSD_A
+    assert body["stabilityClass"] == "THERMALLY_STABLE"
+
+
+def test_md_trajectory_steric_clash_pose_causes_rapid_ejection() -> None:
+    clashed = simulate_md_trajectory("egfr-kinase", "osimertinib", temperature_k=300.0, offset_x=1.8)
+    assert clashed["ligandUnbound"] is True
+    assert clashed["stabilityClass"] == "LIGAND_UNBOUND"
+    assert clashed["unbindingTimeNs"] is not None
+    assert clashed["unbindingTimeNs"] < 35.0
+    assert clashed["maxLigandRmsdA"] > 4.0
+
+
+def test_md_trajectory_determinism_and_ionic_perturbation() -> None:
+    run1 = simulate_md_trajectory("kras-g12c", "sotorasib", temperature_k=300.0, solvent_ionic_strength_m=0.15)
+    run2 = simulate_md_trajectory("kras-g12c", "sotorasib", temperature_k=300.0, solvent_ionic_strength_m=0.15)
+    high_salt = simulate_md_trajectory("kras-g12c", "sotorasib", temperature_k=300.0, solvent_ionic_strength_m=0.50)
+    assert run1 == run2
+    assert high_salt["meanLigandRmsdA"] > run1["meanLigandRmsdA"]
+
+
+def test_md_trajectory_validation_errors() -> None:
+    with pytest.raises(ValueError, match="Unknown target_id"):
+        simulate_md_trajectory("missing-target", "osimertinib")
+    with pytest.raises(ValueError, match="Unknown ligand_id"):
+        simulate_md_trajectory("egfr-kinase", "missing-ligand")
+    with pytest.raises(ValueError, match="steps must be >= 5"):
+        simulate_md_trajectory("egfr-kinase", "osimertinib", steps=3)
+    with pytest.raises(ValueError, match="duration_ns must be > 0"):
+        simulate_md_trajectory("egfr-kinase", "osimertinib", duration_ns=0.0)
+
+
+# ---------------------------------------------------------------------------
+# 8. v2.0 1-Compartment Oral PK/PD Pharmacokinetic Dosing Tests
+# ---------------------------------------------------------------------------
+
+
+def test_pkpd_bateman_single_dose_exact_analytical_formula() -> None:
+    res = simulate_pkpd_dosing(
+        target_id="egfr-kinase",
+        ligand_id="osimertinib",
+        dose_mg=80.0,
+        bioavailability_f=0.70,
+        half_life_h=16.0,
+        vd_liters=250.0,
+        dosing_interval_h=72.0,
+        ka_per_h=1.20,
+        duration_h=72.0,
+        steps=145,
+    )
+    mw = LIGANDS_SPEC["osimertinib"]["molecularWeight"]
+    dose_nmol = (80.0 / mw) * 1e6
+    ke = math.log(2.0) / 16.0
+    ka = 1.20
+    # Verify exact analytical Bateman concentration at t = 4.0 h (index 8 at 0.5 h step)
+    t_check = 4.0
+    expected_c = (0.70 * dose_nmol / 250.0) * (ka / (ka - ke)) * (math.exp(-ke * t_check) - math.exp(-ka * t_check))
+    assert res["curve"][0]["concentrationNm"] == 0.0
+    assert res["curve"][8]["timeH"] == 4.0
+    assert math.isclose(res["curve"][8]["concentrationNm"], expected_c, rel_tol=1e-3)
+    assert math.isclose(res["kePerH"], ke, rel_tol=1e-3)
+    assert math.isclose(res["clearanceLPerH"], ke * 250.0, rel_tol=1e-3)
+
+
+def test_pkpd_bateman_limiting_case_ka_equals_ke() -> None:
+    half_life = math.log(2.0) / 1.0  # ke = 1.0 / h
+    res = simulate_pkpd_dosing(
+        target_id="egfr-kinase",
+        ligand_id="gefitinib",
+        dose_mg=50.0,
+        bioavailability_f=0.60,
+        half_life_h=half_life,
+        vd_liters=200.0,
+        dosing_interval_h=72.0,
+        ka_per_h=1.0,
+        duration_h=24.0,
+        steps=49,
+    )
+    mw = LIGANDS_SPEC["gefitinib"]["molecularWeight"]
+    dose_nmol = (50.0 / mw) * 1e6
+    # Limiting Bateman C(t=1) = (F * D / Vd) * k * t * exp(-k * t)
+    expected_t1 = (0.60 * dose_nmol / 200.0) * 1.0 * 1.0 * math.exp(-1.0)
+    assert res["curve"][2]["timeH"] == 1.0
+    assert math.isclose(res["curve"][2]["concentrationNm"], expected_t1, rel_tol=1e-3)
+
+
+def test_pkpd_standard_qd_regimen_locks_inside_therapeutic_window() -> None:
+    res = simulate_pkpd_dosing(
+        target_id="egfr-kinase",
+        ligand_id="osimertinib",
+        dose_mg=80.0,
+        bioavailability_f=0.70,
+        half_life_h=16.0,
+        vd_liters=250.0,
+        dosing_interval_h=24.0,
+        toxic_cmax_nm=1000.0,
+    )
+    assert res["doseTimesH"] == [0.0, 24.0, 48.0]
+    assert res["toxicBreach"] is False
+    assert res["dosingStatus"] == "THERAPEUTIC_WINDOW_LOCK"
+    assert res["cMaxNm"] < 1000.0
+    assert res["cMaxNm"] > 450.0
+    assert res["timeInWindowPct"] >= 90.0
+    assert res["meanTargetOccupancyPct"] >= 85.0
+    assert res["therapeuticIndexRatio"] > 20.0
+
+
+def test_pkpd_overdose_triggers_toxic_cmax_breach() -> None:
+    overdose = simulate_pkpd_dosing(
+        target_id="egfr-kinase",
+        ligand_id="osimertinib",
+        dose_mg=240.0,
+        bioavailability_f=0.75,
+        half_life_h=16.0,
+        vd_liters=250.0,
+        dosing_interval_h=24.0,
+        toxic_cmax_nm=1000.0,
+    )
+    assert overdose["toxicBreach"] is True
+    assert overdose["dosingStatus"] == "TOXICITY_BREACH"
+    assert overdose["cMaxNm"] > 1000.0
+    assert overdose["timeAboveToxicH"] > 0.0
+
+
+def test_pkpd_underdose_and_rapid_clearance_flag_subtherapeutic() -> None:
+    under = simulate_pkpd_dosing(
+        target_id="egfr-kinase",
+        ligand_id="osimertinib",
+        dose_mg=4.0,
+        bioavailability_f=0.40,
+        half_life_h=4.0,
+        vd_liters=350.0,
+        dosing_interval_h=24.0,
+        ic50_nm=50.0,
+        toxic_cmax_nm=1000.0,
+    )
+    assert under["toxicBreach"] is False
+    assert under["dosingStatus"] == "SUBTHERAPEUTIC"
+    assert under["timeAboveIc50Pct"] < 15.0
+    assert under["cMaxNm"] < 50.0
+
+
+def test_pkpd_linear_dose_proportionality_and_vd_inverse_scaling() -> None:
+    base = simulate_pkpd_dosing("sars-mpro", "nirmatrelvir", dose_mg=100.0, vd_liters=200.0)
+    dbl_dose = simulate_pkpd_dosing("sars-mpro", "nirmatrelvir", dose_mg=200.0, vd_liters=200.0)
+    dbl_vd = simulate_pkpd_dosing("sars-mpro", "nirmatrelvir", dose_mg=100.0, vd_liters=400.0)
+
+    assert math.isclose(dbl_dose["cMaxNm"], base["cMaxNm"] * 2.0, rel_tol=1e-3)
+    assert math.isclose(dbl_dose["auc0ToEndNmH"], base["auc0ToEndNmH"] * 2.0, rel_tol=1e-3)
+    assert math.isclose(dbl_vd["cMaxNm"], base["cMaxNm"] * 0.5, rel_tol=1e-3)
+    assert math.isclose(dbl_vd["auc0ToEndNmH"], base["auc0ToEndNmH"] * 0.5, rel_tol=1e-3)
+
+
+def test_pkpd_bid_split_dosing_reduces_cmax_and_raises_trough() -> None:
+    qd = simulate_pkpd_dosing("kras-g12c", "sotorasib", dose_mg=120.0, dosing_interval_h=24.0, half_life_h=10.0)
+    bid = simulate_pkpd_dosing("kras-g12c", "sotorasib", dose_mg=60.0, dosing_interval_h=12.0, half_life_h=10.0)
+
+    assert len(qd["doseTimesH"]) == 3
+    assert len(bid["doseTimesH"]) == 6
+    assert bid["cMaxNm"] < qd["cMaxNm"]
+    assert bid["cTroughEndNm"] > qd["cTroughEndNm"]
+
+
+def test_pkpd_validation_errors() -> None:
+    with pytest.raises(ValueError, match="dose_mg must be > 0"):
+        simulate_pkpd_dosing(dose_mg=0.0)
+    with pytest.raises(ValueError, match="bioavailability_f"):
+        simulate_pkpd_dosing(bioavailability_f=1.5)
+    with pytest.raises(ValueError, match="half_life_h"):
+        simulate_pkpd_dosing(half_life_h=-2.0)
+    with pytest.raises(ValueError, match="vd_liters"):
+        simulate_pkpd_dosing(vd_liters=0.0)
+
+
+# ---------------------------------------------------------------------------
+# 9. v2.0 FastAPI Endpoint Integration Tests (/md/trajectory & /pkpd/simulate)
+# ---------------------------------------------------------------------------
+
+
+def test_api_md_trajectory_endpoint_physio_denat_and_error() -> None:
+    r_phys = client.post(
+        "/api/v1/md/trajectory",
+        json={"target_id": "egfr-kinase", "ligand_id": "osimertinib", "temperature_k": 300.0},
+    )
+    assert r_phys.status_code == 200
+    d_phys = r_phys.json()
+    assert d_phys["stabilityClass"] == "THERMALLY_STABLE"
+    assert d_phys["ligandUnbound"] is False
+    assert len(d_phys["frames"]) == 51
+
+    r_hot = client.post(
+        "/api/v1/md/trajectory",
+        json={"target_id": "egfr-kinase", "ligand_id": "osimertinib", "temperature_k": 340.0},
+    )
+    assert r_hot.status_code == 200
+    d_hot = r_hot.json()
+    assert d_hot["stabilityClass"] == "LIGAND_UNBOUND"
+    assert d_hot["ligandUnbound"] is True
+    assert d_hot["maxLigandRmsdA"] > 3.5
+
+    r_err = client.post(
+        "/api/v1/md/trajectory",
+        json={"target_id": "unknown-target", "ligand_id": "osimertinib"},
+    )
+    assert r_err.status_code == 400
+
+
+def test_api_pkpd_simulate_endpoint_window_toxic_and_error() -> None:
+    r_ok = client.post(
+        "/api/v1/pkpd/simulate",
+        json={
+            "target_id": "egfr-kinase",
+            "ligand_id": "osimertinib",
+            "dose_mg": 80.0,
+            "bioavailability_f": 0.70,
+            "half_life_h": 16.0,
+            "vd_liters": 250.0,
+            "dosing_interval_h": 24.0,
+            "toxic_cmax_nm": 1000.0,
+        },
+    )
+    assert r_ok.status_code == 200
+    d_ok = r_ok.json()
+    assert d_ok["dosingStatus"] == "THERAPEUTIC_WINDOW_LOCK"
+    assert d_ok["toxicBreach"] is False
+    assert len(d_ok["curve"]) == 145
+
+    r_tox = client.post(
+        "/api/v1/pkpd/simulate",
+        json={
+            "target_id": "egfr-kinase",
+            "ligand_id": "osimertinib",
+            "dose_mg": 260.0,
+            "bioavailability_f": 0.80,
+            "half_life_h": 16.0,
+            "vd_liters": 220.0,
+            "toxic_cmax_nm": 1000.0,
+        },
+    )
+    assert r_tox.status_code == 200
+    assert r_tox.json()["dosingStatus"] == "TOXICITY_BREACH"
+
+    r_err = client.post(
+        "/api/v1/pkpd/simulate",
+        json={"target_id": "egfr-kinase", "ligand_id": "unknown-ligand"},
+    )
+    assert r_err.status_code == 400

@@ -14,11 +14,20 @@ export const HBOND_MIN_DIST = 2.2;
 export const HBOND_OPT_ENERGY = -2.2;
 export const CLASH_DIST_THRESHOLD = 2.35;
 export const SEVERE_CLASH_THRESHOLD = 2.0;
+export const MD_UNBINDING_RMSD_A = 3.5;
+export const MD_PHYSIO_TEMP_K = 300.0;
+export const MD_DENAT_TEMP_K = 340.0;
 
 export type SecondaryStructure = "HELIX" | "SHEET" | "LOOP";
 export type RamachandranClass = "FAVORED" | "ALLOWED" | "OUTLIER";
 export type InteractionRole = "DONOR" | "ACCEPTOR" | "DUAL_HBOND" | "HYDROPHOBIC" | "AROMATIC";
 export type BindingState = "NANOMOLAR_LOCK" | "SUBMICROMOLAR" | "WEAK_BINDER" | "STERIC_CLASH";
+export type MdStabilityClass = "THERMALLY_STABLE" | "METASTABLE_DRIFT" | "LIGAND_UNBOUND";
+export type PkpdDosingStatus =
+  | "THERAPEUTIC_WINDOW_LOCK"
+  | "PARTIAL_COVERAGE"
+  | "SUBTHERAPEUTIC"
+  | "TOXICITY_BREACH";
 export type MutationClass =
   | "STABILIZING"
   | "NEUTRAL"
@@ -294,6 +303,112 @@ export interface AdmetResult {
     structuralAlerts: number;
   };
   rules: AdmetRuleCheck[];
+}
+
+export interface MdTrajectoryParams {
+  targetId?: string;
+  ligandId?: string;
+  temperatureK?: number;
+  durationNs?: number;
+  steps?: number;
+  solventIonicStrengthM?: number;
+  offsetX?: number;
+  offsetY?: number;
+  offsetZ?: number;
+  torsionDeg?: number;
+  ph?: number;
+}
+
+export interface MdTrajectoryFrame {
+  timeNs: number;
+  backboneRmsdA: number;
+  ligandRmsdA: number;
+  mmgbsaKcalMol: number;
+  hbondOccupancyPct: number;
+}
+
+export interface MdTrajectoryResult {
+  targetId: string;
+  ligandId: string;
+  ligandName: string;
+  temperatureK: number;
+  durationNs: number;
+  solventIonicStrengthM: number;
+  meltingMidpointK: number;
+  unbindingThresholdA: number;
+  initialDeltaGKcalMol: number;
+  meanBackboneRmsdA: number;
+  maxBackboneRmsdA: number;
+  meanLigandRmsdA: number;
+  maxLigandRmsdA: number;
+  finalLigandRmsdA: number;
+  meanMmgbsaKcalMol: number;
+  finalMmgbsaKcalMol: number;
+  meanHbondOccupancyPct: number;
+  ligandUnbound: boolean;
+  unbindingTimeNs: number | null;
+  residenceStabilityScore: number;
+  stabilityClass: MdStabilityClass;
+  frames: MdTrajectoryFrame[];
+}
+
+export interface PkpdSimulateParams {
+  targetId?: string;
+  ligandId?: string;
+  doseMg?: number;
+  bioavailabilityF?: number;
+  halfLifeH?: number;
+  vdLiters?: number;
+  dosingIntervalH?: number;
+  kaPerH?: number;
+  durationH?: number;
+  ic50Nm?: number | null;
+  toxicCmaxNm?: number;
+  steps?: number;
+}
+
+export interface PkpdCurvePoint {
+  timeH: number;
+  concentrationNm: number;
+  targetOccupancyPct: number;
+  inWindow: boolean;
+  aboveToxic: boolean;
+}
+
+export interface PkpdSimulateResult {
+  targetId: string;
+  ligandId: string;
+  ligandName: string;
+  molecularWeight: number;
+  parameters: {
+    doseMg: number;
+    bioavailabilityF: number;
+    halfLifeH: number;
+    vdLiters: number;
+    dosingIntervalH: number;
+    kaPerH: number;
+    durationH: number;
+    ic50Nm: number;
+    toxicCmaxNm: number;
+  };
+  dockingKdNm: number;
+  kePerH: number;
+  clearanceLPerH: number;
+  doseTimesH: number[];
+  cMaxNm: number;
+  tMaxH: number;
+  cTroughEndNm: number;
+  auc0ToEndNmH: number;
+  timeAboveIc50H: number;
+  timeAboveIc50Pct: number;
+  timeInWindowH: number;
+  timeInWindowPct: number;
+  timeAboveToxicH: number;
+  meanTargetOccupancyPct: number;
+  therapeuticIndexRatio: number;
+  toxicBreach: boolean;
+  dosingStatus: PkpdDosingStatus;
+  curve: PkpdCurvePoint[];
 }
 
 export const AMINO_ACIDS: Record<string, AminoAcidProps> = {
@@ -1813,4 +1928,415 @@ export function exportMmCif(params: DockingParams): string {
   });
   lines.push("#");
   return `${lines.join("\n")}\n`;
+}
+
+// ---------------------------------------------------------------------------
+// v2.0 Molecular Dynamics (100 ns RMSD & MM-GBSA) & 1-Compartment Oral PK/PD
+// ---------------------------------------------------------------------------
+
+function deterministicPhaseSeed(targetId: string, ligandId: string): number {
+  const key = `${targetId}:${ligandId}`;
+  let total = 0;
+  for (let i = 0; i < key.length; i++) {
+    total += key.charCodeAt(i);
+  }
+  return (total % 97) * 0.137;
+}
+
+export function simulateMdTrajectory(params: MdTrajectoryParams = {}): MdTrajectoryResult {
+  const {
+    targetId = "egfr-kinase",
+    ligandId = "osimertinib",
+    temperatureK = MD_PHYSIO_TEMP_K,
+    durationNs = 100.0,
+    steps = 51,
+    solventIonicStrengthM = 0.15,
+    offsetX = 0.0,
+    offsetY = 0.0,
+    offsetZ = 0.0,
+    torsionDeg = 0.0,
+    ph = 7.4,
+  } = params;
+
+  if (!TARGETS_SPEC[targetId]) {
+    throw new Error(`Unknown target_id: ${targetId}`);
+  }
+  if (!LIGANDS_SPEC[ligandId]) {
+    throw new Error(`Unknown ligand_id: ${ligandId}`);
+  }
+  if (steps < 5) {
+    throw new Error("steps must be >= 5");
+  }
+  if (durationNs <= 0.0) {
+    throw new Error("duration_ns must be > 0");
+  }
+
+  const structure = generateProteinStructure(targetId);
+  const ligand = LIGANDS_SPEC[ligandId];
+  const docking = evaluateDocking({
+    targetId,
+    ligandId,
+    offsetX,
+    offsetY,
+    offsetZ,
+    torsionDeg,
+    temperatureK,
+    ph,
+  });
+
+  const baseDg = docking.deltaGKcalMol;
+  const meanPlddt = structure.meanPlddt;
+  const hbondCount = docking.hbondCount;
+  const clashCount = docking.clashCount;
+
+  const ktFactor = temperatureK / MD_PHYSIO_TEMP_K;
+  const rigidity = Math.max(0.25, (100.0 - meanPlddt) / 20.0);
+  const lockStrength = Math.max(0.0, -baseDg);
+  const phaseSeed = deterministicPhaseSeed(targetId, ligandId);
+
+  const tmEff = 320.0 + 0.65 * Math.min(14.0, lockStrength);
+  const denatFrac = 1.0 / (1.0 + Math.exp(-(temperatureK - tmEff) / 4.2));
+  const tMid = Math.max(18.0, 52.0 - 0.85 * Math.max(0.0, temperatureK - 320.0));
+  const sigZero = 1.0 / (1.0 + Math.exp(tMid / 8.5));
+
+  const unfoldRate = temperatureK > 315.0 ? ((temperatureK - 315.0) / 25.0) ** 1.65 : 0.0;
+  const ligEqBase =
+    0.82 + Math.max(0.0, (12.5 - lockStrength) * 0.22) + 0.055 * ligand.rotatableBonds;
+  const weakDriftRate = Math.max(0.0, 8.5 - lockStrength) * 0.42;
+  const tempExcess = Math.max(0.0, (temperatureK - MD_PHYSIO_TEMP_K) / 40.0);
+  const ionicShift = 0.14 * Math.abs(solventIonicStrengthM - 0.15);
+
+  const frames: MdTrajectoryFrame[] = [];
+  let unbindingTimeNs: number | null = null;
+
+  for (let idx = 0; idx < steps; idx++) {
+    const tNs = (durationNs * idx) / (steps - 1);
+    let bbRmsd: number;
+    let ligRmsd: number;
+    let contactRetention: number;
+    let mmgbsa: number;
+
+    if (idx === 0) {
+      bbRmsd = 0.0;
+      ligRmsd = 0.0;
+      contactRetention = clashCount === 0 ? 1.0 : 0.25;
+      mmgbsa = baseDg;
+    } else {
+      const eqBb = 1.0 - Math.exp(-tNs / 14.0);
+      const bbBase = (1.1 + 0.34 * rigidity) * eqBb;
+      const bbDrift = 1.85 * unfoldRate * (tNs / 100.0) ** 1.35;
+      const fluctBb =
+        0.085 *
+        ktFactor *
+        (0.65 * Math.sin(0.37 * tNs + phaseSeed) + 0.35 * Math.cos(0.91 * tNs + 1.4 * phaseSeed)) *
+        (1.0 - Math.exp(-tNs / 4.0));
+      bbRmsd = Math.max(0.05, bbBase + bbDrift + fluctBb);
+
+      const eqLig = 1.0 - Math.exp(-tNs / 10.0);
+      const clashEject =
+        clashCount > 0 ? (2.85 + 0.45 * Math.min(clashCount, 8)) * (1.0 - Math.exp(-tNs / 12.0)) : 0.0;
+      const weakDrift = weakDriftRate * (tNs / 100.0);
+      const sigT = 1.0 / (1.0 + Math.exp(-(tNs - tMid) / 8.5));
+      const unbindProgress = Math.max(0.0, (sigT - sigZero) / Math.max(1e-6, 1.0 - sigZero));
+      const thermalUnbind =
+        5.4 * denatFrac * unbindProgress + 0.85 * tempExcess * (1.0 - Math.exp(-tNs / 18.0));
+      const ionicTerm = ionicShift * (1.0 - Math.exp(-tNs / 20.0));
+      const fluctLig =
+        0.105 *
+        ktFactor *
+        (1.0 + 1.35 * denatFrac) *
+        (0.6 * Math.sin(0.51 * tNs + 0.7 * phaseSeed) + 0.4 * Math.cos(1.13 * tNs + 2.1 * phaseSeed)) *
+        (1.0 - Math.exp(-tNs / 3.0));
+      ligRmsd = Math.max(
+        0.05,
+        ligEqBase * eqLig + clashEject + weakDrift + thermalUnbind + ionicTerm + fluctLig,
+      );
+
+      contactRetention = Math.exp(-Math.max(0.0, ligRmsd - 1.65) / 2.2);
+      if (baseDg < 0.0) {
+        mmgbsa =
+          baseDg * contactRetention +
+          0.32 * Math.max(0.0, ligRmsd - 2.0) +
+          0.26 * Math.sin(0.43 * tNs + phaseSeed) * ktFactor;
+      } else {
+        mmgbsa = baseDg * Math.exp(-tNs / 22.0) + 0.4 * Math.sin(0.43 * tNs + phaseSeed);
+      }
+    }
+
+    const occPct = Math.max(
+      0.0,
+      Math.min(100.0, (hbondCount / 5.0) * 100.0 * contactRetention * (1.0 - 0.12 * denatFrac)),
+    );
+    const bbR = r(bbRmsd, 3);
+    const ligR = r(ligRmsd, 3);
+    const mmgbsaR = r(mmgbsa, 3);
+    const occR = r(occPct, 1);
+
+    if (ligR > MD_UNBINDING_RMSD_A && unbindingTimeNs === null) {
+      unbindingTimeNs = r(tNs, 2);
+    }
+
+    frames.push({
+      timeNs: r(tNs, 2),
+      backboneRmsdA: bbR,
+      ligandRmsdA: ligR,
+      mmgbsaKcalMol: mmgbsaR,
+      hbondOccupancyPct: occR,
+    });
+  }
+
+  const postEq = frames.length > 1 ? frames.slice(1) : frames;
+  const meanBackboneRmsdA = r(
+    postEq.reduce((acc, f) => acc + f.backboneRmsdA, 0) / postEq.length,
+    3,
+  );
+  const maxBackboneRmsdA = r(Math.max(...frames.map((f) => f.backboneRmsdA)), 3);
+  const meanLigandRmsdA = r(
+    postEq.reduce((acc, f) => acc + f.ligandRmsdA, 0) / postEq.length,
+    3,
+  );
+  const maxLigandRmsdA = r(Math.max(...frames.map((f) => f.ligandRmsdA)), 3);
+  const finalLigandRmsdA = frames[frames.length - 1].ligandRmsdA;
+  const meanMmgbsaKcalMol = r(
+    postEq.reduce((acc, f) => acc + f.mmgbsaKcalMol, 0) / postEq.length,
+    3,
+  );
+  const finalMmgbsaKcalMol = frames[frames.length - 1].mmgbsaKcalMol;
+  const meanHbondOccupancyPct = r(
+    postEq.reduce((acc, f) => acc + f.hbondOccupancyPct, 0) / postEq.length,
+    1,
+  );
+
+  const ligandUnbound = maxLigandRmsdA > MD_UNBINDING_RMSD_A;
+  const stabilityClass: MdStabilityClass = ligandUnbound
+    ? "LIGAND_UNBOUND"
+    : maxLigandRmsdA > 2.4
+      ? "METASTABLE_DRIFT"
+      : "THERMALLY_STABLE";
+
+  const residenceStabilityScore = r(
+    Math.max(
+      0.0,
+      Math.min(
+        100.0,
+        100.0 *
+          Math.exp(-Math.max(0.0, maxLigandRmsdA - 1.35) / 2.6) *
+          (0.55 + (0.45 * meanHbondOccupancyPct) / 100.0),
+      ),
+    ),
+    1,
+  );
+
+  return {
+    targetId,
+    ligandId,
+    ligandName: ligand.name,
+    temperatureK: r(temperatureK, 2),
+    durationNs: r(durationNs, 2),
+    solventIonicStrengthM: r(solventIonicStrengthM, 3),
+    meltingMidpointK: r(tmEff, 2),
+    unbindingThresholdA: MD_UNBINDING_RMSD_A,
+    initialDeltaGKcalMol: r(baseDg, 3),
+    meanBackboneRmsdA,
+    maxBackboneRmsdA,
+    meanLigandRmsdA,
+    maxLigandRmsdA,
+    finalLigandRmsdA,
+    meanMmgbsaKcalMol,
+    finalMmgbsaKcalMol,
+    meanHbondOccupancyPct,
+    ligandUnbound,
+    unbindingTimeNs,
+    residenceStabilityScore,
+    stabilityClass,
+    frames,
+  };
+}
+
+function singleOralDoseConcentrationNm(
+  tauH: number,
+  doseNmol: number,
+  bioavailabilityF: number,
+  vdLiters: number,
+  kaPerH: number,
+  kePerH: number,
+): number {
+  if (tauH <= 0.0) return 0.0;
+  const scale = (bioavailabilityF * doseNmol) / vdLiters;
+  if (Math.abs(kaPerH - kePerH) < 1e-4) {
+    return Math.max(0.0, scale * kePerH * tauH * Math.exp(-kePerH * tauH));
+  }
+  return Math.max(
+    0.0,
+    scale * (kaPerH / (kaPerH - kePerH)) * (Math.exp(-kePerH * tauH) - Math.exp(-kaPerH * tauH)),
+  );
+}
+
+export function simulatePkpdDosing(params: PkpdSimulateParams = {}): PkpdSimulateResult {
+  const {
+    targetId = "egfr-kinase",
+    ligandId = "osimertinib",
+    doseMg = 80.0,
+    bioavailabilityF = 0.7,
+    halfLifeH = 16.0,
+    vdLiters = 250.0,
+    dosingIntervalH = 24.0,
+    kaPerH = 1.2,
+    durationH = 72.0,
+    ic50Nm = null,
+    toxicCmaxNm = 1000.0,
+    steps = 145,
+  } = params;
+
+  if (!TARGETS_SPEC[targetId]) {
+    throw new Error(`Unknown target_id: ${targetId}`);
+  }
+  if (!LIGANDS_SPEC[ligandId]) {
+    throw new Error(`Unknown ligand_id: ${ligandId}`);
+  }
+  if (doseMg <= 0.0) throw new Error("dose_mg must be > 0");
+  if (!(bioavailabilityF > 0.0 && bioavailabilityF <= 1.0)) {
+    throw new Error("bioavailability_f must be in (0, 1]");
+  }
+  if (halfLifeH <= 0.0) throw new Error("half_life_h must be > 0");
+  if (vdLiters <= 0.0) throw new Error("vd_liters must be > 0");
+  if (dosingIntervalH <= 0.0) throw new Error("dosing_interval_h must be > 0");
+  if (kaPerH <= 0.0) throw new Error("ka_per_h must be > 0");
+  if (toxicCmaxNm <= 0.0) throw new Error("toxic_cmax_nm must be > 0");
+  if (steps < 10) throw new Error("steps must be >= 10");
+
+  const ligand = LIGANDS_SPEC[ligandId];
+  const docking = evaluateDocking({ targetId, ligandId });
+  const dockingKdNm = docking.kdNm;
+
+  const effectiveIc50Nm =
+    ic50Nm !== null && ic50Nm !== undefined
+      ? Number(ic50Nm)
+      : r(Math.max(15.0, Math.min(5000.0, dockingKdNm * 25.0)), 2);
+  if (effectiveIc50Nm <= 0.0) throw new Error("ic50_nm must be > 0");
+
+  const mw = ligand.molecularWeight;
+  const doseNmol = (doseMg / mw) * 1e6;
+  const kePerH = Math.LN2 / halfLifeH;
+  const clearanceLPerH = kePerH * vdLiters;
+
+  const doseTimesH: number[] = [];
+  let tAdmin = 0.0;
+  while (tAdmin < durationH - 1e-9) {
+    doseTimesH.push(r(tAdmin, 2));
+    tAdmin += dosingIntervalH;
+  }
+
+  const dtH = durationH / (steps - 1);
+  const curve: PkpdCurvePoint[] = [];
+  let cMaxNm = 0.0;
+  let tMaxH = 0.0;
+  let aucNmH = 0.0;
+  let aboveIc50Steps = 0;
+  let inWindowSteps = 0;
+  let aboveToxicSteps = 0;
+  let occSum = 0.0;
+  let prevC = 0.0;
+
+  for (let idx = 0; idx < steps; idx++) {
+    const tH = idx * dtH;
+    let cNm = 0.0;
+    for (const td of doseTimesH) {
+      if (tH >= td) {
+        cNm += singleOralDoseConcentrationNm(
+          tH - td,
+          doseNmol,
+          bioavailabilityF,
+          vdLiters,
+          kaPerH,
+          kePerH,
+        );
+      }
+    }
+
+    if (idx > 0) {
+      aucNmH += 0.5 * (prevC + cNm) * dtH;
+    }
+    prevC = cNm;
+
+    if (cNm > cMaxNm) {
+      cMaxNm = cNm;
+      tMaxH = tH;
+    }
+
+    const occupancyPct = cNm > 0.0 ? (100.0 * cNm) / (effectiveIc50Nm + cNm) : 0.0;
+    const aboveIc50 = cNm >= effectiveIc50Nm;
+    const aboveToxic = cNm > toxicCmaxNm;
+    const inWindow = aboveIc50 && !aboveToxic;
+
+    if (idx > 0) {
+      if (aboveIc50) aboveIc50Steps++;
+      if (inWindow) inWindowSteps++;
+      if (aboveToxic) aboveToxicSteps++;
+      occSum += occupancyPct;
+    }
+
+    curve.push({
+      timeH: r(tH, 2),
+      concentrationNm: r(cNm, 2),
+      targetOccupancyPct: r(occupancyPct, 1),
+      inWindow,
+      aboveToxic,
+    });
+  }
+
+  const evalSteps = Math.max(1, steps - 1);
+  const timeAboveIc50H = r(aboveIc50Steps * dtH, 2);
+  const timeAboveIc50Pct = r((100.0 * aboveIc50Steps) / evalSteps, 1);
+  const timeInWindowH = r(inWindowSteps * dtH, 2);
+  const timeInWindowPct = r((100.0 * inWindowSteps) / evalSteps, 1);
+  const timeAboveToxicH = r(aboveToxicSteps * dtH, 2);
+  const meanTargetOccupancyPct = r(occSum / evalSteps, 1);
+  const cTroughEndNm = curve[curve.length - 1].concentrationNm;
+  const toxicBreach = cMaxNm > toxicCmaxNm;
+  const therapeuticIndexRatio = r(toxicCmaxNm / effectiveIc50Nm, 2);
+
+  const dosingStatus: PkpdDosingStatus = toxicBreach
+    ? "TOXICITY_BREACH"
+    : timeInWindowPct >= 75.0
+      ? "THERAPEUTIC_WINDOW_LOCK"
+      : timeAboveIc50Pct >= 35.0
+        ? "PARTIAL_COVERAGE"
+        : "SUBTHERAPEUTIC";
+
+  return {
+    targetId,
+    ligandId,
+    ligandName: ligand.name,
+    molecularWeight: mw,
+    parameters: {
+      doseMg: r(doseMg, 2),
+      bioavailabilityF: r(bioavailabilityF, 3),
+      halfLifeH: r(halfLifeH, 2),
+      vdLiters: r(vdLiters, 2),
+      dosingIntervalH: r(dosingIntervalH, 2),
+      kaPerH: r(kaPerH, 3),
+      durationH: r(durationH, 2),
+      ic50Nm: r(effectiveIc50Nm, 2),
+      toxicCmaxNm: r(toxicCmaxNm, 2),
+    },
+    dockingKdNm: r(dockingKdNm, 4),
+    kePerH: r(kePerH, 4),
+    clearanceLPerH: r(clearanceLPerH, 3),
+    doseTimesH,
+    cMaxNm: r(cMaxNm, 2),
+    tMaxH: r(tMaxH, 2),
+    cTroughEndNm,
+    auc0ToEndNmH: r(aucNmH, 1),
+    timeAboveIc50H,
+    timeAboveIc50Pct,
+    timeInWindowH,
+    timeInWindowPct,
+    timeAboveToxicH,
+    meanTargetOccupancyPct,
+    therapeuticIndexRatio,
+    toxicBreach,
+    dosingStatus,
+    curve,
+  };
 }

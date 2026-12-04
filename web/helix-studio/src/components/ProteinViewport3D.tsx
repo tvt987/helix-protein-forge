@@ -6,14 +6,16 @@ import {
   ResidueNode,
   plddtToHexColor,
 } from "../engines/proteinEngine";
+import { Locale, TRANSLATIONS } from "../i18n/translations";
 
-export type CameraPreset = "POCKET" | "FULL_RIBBON" | "TOP";
+export type CameraPreset = "POCKET" | "FULL_RIBBON" | "SIDE_CLEFT" | "TOP";
 
 interface ProteinViewport3DProps {
   structure: ProteinStructure;
   docking: DockingResult;
   selectedResSeq: number | null;
   onSelectResidue: (resSeq: number) => void;
+  locale: Locale;
 }
 
 const CPK_COLORS: Record<string, number> = {
@@ -35,9 +37,10 @@ const CPK_RADII: Record<string, number> = {
 };
 
 const CAMERA_TARGETS: Record<CameraPreset, { theta: number; phi: number; radius: number }> = {
-  POCKET: { theta: 0.45, phi: 1.32, radius: 13.8 },
-  FULL_RIBBON: { theta: 0.62, phi: 1.24, radius: 27.5 },
-  TOP: { theta: 0.05, phi: 0.22, radius: 24.0 },
+  POCKET: { theta: 0.45, phi: 1.32, radius: 14.2 },
+  FULL_RIBBON: { theta: 0.62, phi: 1.24, radius: 32.5 },
+  SIDE_CLEFT: { theta: 1.55, phi: 1.48, radius: 20.5 },
+  TOP: { theta: 0.05, phi: 0.22, radius: 27.5 },
 };
 
 function disposeObjectTree(root: THREE.Object3D): void {
@@ -73,7 +76,9 @@ export const ProteinViewport3D: React.FC<ProteinViewport3DProps> = ({
   docking,
   selectedResSeq,
   onSelectResidue,
+  locale,
 }) => {
+  const t = TRANSLATIONS[locale];
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>("FULL_RIBBON");
   const [autoRotate, setAutoRotate] = useState<boolean>(true);
@@ -569,19 +574,26 @@ export const ProteinViewport3D: React.FC<ProteinViewport3DProps> = ({
         ? "badge-crimson"
         : "badge-amber";
 
+  const camLabelMap: Record<CameraPreset, string> = {
+    POCKET: t.camPocket,
+    FULL_RIBBON: t.camFullRibbon,
+    SIDE_CLEFT: t.camSideCleft,
+    TOP: t.camTop,
+  };
+
   return (
     <div className="viewport-shell">
       <div className="viewport-toolbar">
         <div className="toolbar-group">
-          <span className="micro-label">CAMERA</span>
-          {(["POCKET", "FULL_RIBBON", "TOP"] as CameraPreset[]).map((preset) => (
+          <span className="micro-label">{t.camLabel}</span>
+          {(["POCKET", "FULL_RIBBON", "SIDE_CLEFT", "TOP"] as CameraPreset[]).map((preset) => (
             <button
               key={preset}
               type="button"
               className={`cam-btn ${cameraPreset === preset ? "active" : ""}`}
               onClick={() => setCameraPreset(preset)}
             >
-              {preset.replace("_", " ")}
+              {camLabelMap[preset]}
             </button>
           ))}
           <button
@@ -589,13 +601,13 @@ export const ProteinViewport3D: React.FC<ProteinViewport3DProps> = ({
             className={`cam-btn ${autoRotate ? "active-secondary" : ""}`}
             onClick={() => setAutoRotate((prev) => !prev)}
           >
-            {autoRotate ? "ORBIT ON" : "ORBIT PAUSED"}
+            {autoRotate ? t.orbitOn : t.orbitPaused}
           </button>
         </div>
 
         <div className="toolbar-group">
           <span className={`status-pill ${statusTone}`}>
-            {docking.bindingState.replace("_", " ")}
+            {docking.bindingState.replace(/_/g, " ")}
           </span>
           <span className="mono-chip">
             dG {docking.deltaGKcalMol.toFixed(2)} kcal/mol
@@ -607,22 +619,38 @@ export const ProteinViewport3D: React.FC<ProteinViewport3DProps> = ({
         <div ref={containerRef} className="viewport-canvas" />
 
         <div className="plddt-legend-overlay">
-          <div className="legend-title">ALPHAFOLD pLDDT SPECTRUM</div>
+          <div className="legend-title">{t.plddtSpectrumTitle}</div>
           <div className="legend-row">
-            <span className="swatch" style={{ background: "#1D4ED8" }} />
-            <span>&gt;90 Very High</span>
-            <span className="swatch" style={{ background: "#0EA5E9" }} />
-            <span>70-90 Confident</span>
-            <span className="swatch" style={{ background: "#F59E0B" }} />
-            <span>50-70 Low</span>
-            <span className="swatch" style={{ background: "#EA580C" }} />
-            <span>&lt;50 Disordered</span>
+            <span className="legend-item">
+              <span className="swatch" style={{ background: "#1D4ED8" }} />
+              <span>{t.plddtVeryHigh}</span>
+            </span>
+            <span className="legend-item">
+              <span className="swatch" style={{ background: "#0EA5E9" }} />
+              <span>{t.plddtConfident}</span>
+            </span>
+            <span className="legend-item">
+              <span className="swatch" style={{ background: "#F59E0B" }} />
+              <span>{t.plddtLow}</span>
+            </span>
+            <span className="legend-item">
+              <span className="swatch" style={{ background: "#EA580C" }} />
+              <span>{t.plddtDisordered}</span>
+            </span>
           </div>
           <div className="legend-row legend-sub">
-            <span className="swatch-line" style={{ borderColor: "#059669" }} />
-            <span>H-Bond Laser ({docking.hbondCount})</span>
-            <span className="swatch-line" style={{ borderColor: "#E11D48" }} />
-            <span>Steric Clash ({docking.clashCount})</span>
+            <span className="legend-item">
+              <span className="swatch-line" style={{ borderColor: "#059669" }} />
+              <span>
+                {t.hbondLaser} ({docking.hbondCount})
+              </span>
+            </span>
+            <span className="legend-item">
+              <span className="swatch-line" style={{ borderColor: "#E11D48" }} />
+              <span>
+                {t.stericClashLegend} ({docking.clashCount})
+              </span>
+            </span>
           </div>
         </div>
 
@@ -636,7 +664,9 @@ export const ProteinViewport3D: React.FC<ProteinViewport3DProps> = ({
               {hoveredResidue.psi.toFixed(1)} deg | {hoveredResidue.ramachandran}
             </div>
             {hoveredResidue.pocketLabel && (
-              <div className="hud-anchor">POCKET ANCHOR: {hoveredResidue.pocketLabel}</div>
+              <div className="hud-anchor">
+                {t.pocketAnchorPrefix}: {hoveredResidue.pocketLabel}
+              </div>
             )}
           </div>
         )}
