@@ -7,6 +7,11 @@ import {
   plddtToHexColor,
 } from "../engines/proteinEngine";
 import { Locale, TRANSLATIONS } from "../i18n/translations";
+import {
+  FpsTelemetryAccumulator,
+  clampFrameDelta,
+  expDampAlpha,
+} from "../utils/studioMotion";
 
 export type CameraPreset = "POCKET" | "FULL_RIBBON" | "SIDE_CLEFT" | "TOP";
 
@@ -16,6 +21,10 @@ interface ProteinViewport3DProps {
   selectedResSeq: number | null;
   onSelectResidue: (resSeq: number) => void;
   locale: Locale;
+  isPaused?: boolean;
+  onTogglePause?: () => void;
+  cameraResetSeq?: number;
+  onResetCamera?: () => void;
 }
 
 const CPK_COLORS: Record<string, number> = {
@@ -44,13 +53,34 @@ const CAMERA_TARGETS: Record<CameraPreset, { theta: number; phi: number; radius:
 };
 
 function disposeObjectTree(root: THREE.Object3D): void {
+  const disposedGeos = new Set<THREE.BufferGeometry>();
+  const disposedMats = new Set<THREE.Material>();
+  const disposedTexs = new Set<THREE.Texture>();
   root.traverse((obj) => {
-    if (obj instanceof THREE.Mesh || obj instanceof THREE.Line || obj instanceof THREE.Points) {
-      obj.geometry.dispose();
-      if (Array.isArray(obj.material)) {
-        obj.material.forEach((m) => m.dispose());
-      } else {
-        obj.material.dispose();
+    const node = obj as {
+      geometry?: THREE.BufferGeometry;
+      material?: THREE.Material | THREE.Material[];
+    };
+    if (node.geometry && !disposedGeos.has(node.geometry)) {
+      node.geometry.dispose();
+      disposedGeos.add(node.geometry);
+    }
+    if (node.material) {
+      const mats = Array.isArray(node.material) ? node.material : [node.material];
+      for (const m of mats) {
+        for (const val of Object.values(m)) {
+          if (val && typeof val === "object" && "isTexture" in val) {
+            const tex = val as THREE.Texture;
+            if (!disposedTexs.has(tex)) {
+              tex.dispose();
+              disposedTexs.add(tex);
+            }
+          }
+        }
+        if (!disposedMats.has(m)) {
+          m.dispose();
+          disposedMats.add(m);
+        }
       }
     }
   });
@@ -77,9 +107,15 @@ export const ProteinViewport3D: React.FC<ProteinViewport3DProps> = ({
   selectedResSeq,
   onSelectResidue,
   locale,
+  isPaused = false,
+  onTogglePause,
+  cameraResetSeq = 0,
+  onResetCamera,
 }) => {
   const t = TRANSLATIONS[locale];
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const fpsPillRef = useRef<HTMLSpanElement | null>(null);
+  const syncLoopRef = useRef<(() => void) | null>(null);
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>("FULL_RIBBON");
   const [autoRotate, setAutoRotate] = useState<boolean>(true);
   const [hoveredResidue, setHoveredResidue] = useState<ResidueNode | null>(null);
@@ -105,11 +141,29 @@ export const ProteinViewport3D: React.FC<ProteinViewport3DProps> = ({
   const autoRotateRef = useRef<boolean>(autoRotate);
   autoRotateRef.current = autoRotate;
 
+  const isPausedRef = useRef<boolean>(isPaused);
+  isPausedRef.current = isPaused;
+
   const onSelectRef = useRef(onSelectResidue);
   onSelectRef.current = onSelectResidue;
 
   const structureRef = useRef(structure);
   structureRef.current = structure;
+
+  useEffect(() => {
+    syncLoopRef.current?.();
+  }, [isPaused]);
+
+  useEffect(() => {
+    if (cameraResetSeq > 0) {
+      setCameraPreset("FULL_RIBBON");
+      const preset = CAMERA_TARGETS.FULL_RIBBON;
+      sphericalRef.current.targetTheta = preset.theta;
+      sphericalRef.current.targetPhi = preset.phi;
+      sphericalRef.current.targetRadius = preset.radius;
+      syncLoopRef.current?.();
+    }
+  }, [cameraResetSeq]);
 
   useEffect(() => {
     const preset = CAMERA_TARGETS[cameraPreset];
@@ -270,20 +324,62 @@ export const ProteinViewport3D: React.FC<ProteinViewport3DProps> = ({
     resizeObserver.observe(container);
 
     let rafId = 0;
-    const clock = new THREE.Clock();
+    let lastFrameTime = 0;
+    let simElapsed = 0;
+    let isTabVisible = typeof document !== "undefined" ? !document.hidden : true;
+    let isInViewport = true;
+    const fpsTracker = new FpsTelemetryAccumulator(500);
+    const reducedMotionMq =
+      typeof window !== "undefined" && typeof window.matchMedia === "function"
+        ? window.matchMedia("(prefers-reduced-motion: reduce)")
+        : null;
+    let prefersReduced = reducedMotionMq?.matches ?? false;
 
-    const animate = () => {
+    const setFpsLabel = (text: string) => {
+      if (fpsPillRef.current && fpsPillRef.current.textContent !== text) {
+        fpsPillRef.current.textContent = text;
+      }
+    };
+
+    const shouldRun = () => isTabVisible && isInViewport && !isPausedRef.current;
+
+    const stopLoop = () => {
+      if (rafId !== 0) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      lastFrameTime = 0;
+      fpsTracker.reset(0);
+      setFpsLabel(isPausedRef.current ? "PAUSED | 0.0 ms" : "IDLE | 0.0 ms");
+    };
+
+    const animate = (now: number) => {
+      if (!shouldRun()) {
+        stopLoop();
+        return;
+      }
       rafId = window.requestAnimationFrame(animate);
-      const elapsed = clock.getElapsedTime();
+      const dt = lastFrameTime > 0 ? Math.min(clampFrameDelta(now, lastFrameTime, 0.05), 0.05) : 0;
+      lastFrameTime = now;
 
-      if (autoRotateRef.current && !dragging) {
-        sphericalRef.current.targetTheta += 0.0032;
+      const sample = fpsTracker.recordFrame(now);
+      if (sample) {
+        setFpsLabel(prefersReduced ? `REDUCED | ${sample.frameMs.toFixed(1)} ms` : sample.label);
+      }
+
+      const simDt = prefersReduced ? 0 : dt;
+      simElapsed += simDt;
+      const elapsed = simElapsed;
+
+      if (autoRotateRef.current && !dragging && !prefersReduced) {
+        sphericalRef.current.targetTheta += 0.22 * simDt;
       }
 
       const sp = sphericalRef.current;
-      sp.theta += (sp.targetTheta - sp.theta) * 0.09;
-      sp.phi += (sp.targetPhi - sp.phi) * 0.09;
-      sp.radius += (sp.targetRadius - sp.radius) * 0.09;
+      const camAlpha = dt > 0 ? expDampAlpha(5.8, dt) : 0.09;
+      sp.theta += (sp.targetTheta - sp.theta) * camAlpha;
+      sp.phi += (sp.targetPhi - sp.phi) * camAlpha;
+      sp.radius += (sp.targetRadius - sp.radius) * camAlpha;
 
       camera.position.set(
         sp.radius * Math.sin(sp.phi) * Math.sin(sp.theta),
@@ -296,13 +392,15 @@ export const ProteinViewport3D: React.FC<ProteinViewport3DProps> = ({
       for (const bead of pulseBeadsRef.current) {
         const t = (elapsed * 0.55 + bead.phase) % 1.0;
         bead.mesh.position.lerpVectors(bead.start, bead.end, t);
-        const pulse = 0.8 + 0.35 * Math.sin(elapsed * 6.0 + bead.phase * Math.PI * 2);
+        const pulse = prefersReduced
+          ? 1.0
+          : 0.8 + 0.35 * Math.sin(elapsed * 6.0 + bead.phase * Math.PI * 2);
         bead.mesh.scale.setScalar(pulse);
       }
 
       // Animate steric clash pulsing crimson rings
       for (const ring of clashRingsRef.current) {
-        const scale = 1.0 + 0.28 * Math.sin(elapsed * 9.0);
+        const scale = prefersReduced ? 1.0 : 1.0 + 0.28 * Math.sin(elapsed * 9.0);
         ring.scale.setScalar(scale);
         ring.rotation.y = elapsed * 2.2;
       }
@@ -314,11 +412,86 @@ export const ProteinViewport3D: React.FC<ProteinViewport3DProps> = ({
 
       renderer.render(scene, camera);
     };
-    animate();
+
+    const startLoop = () => {
+      if (rafId !== 0 || !shouldRun()) return;
+      lastFrameTime = 0;
+      fpsTracker.reset(0);
+      rafId = window.requestAnimationFrame(animate);
+    };
+
+    syncLoopRef.current = () => {
+      if (shouldRun()) {
+        startLoop();
+      } else {
+        stopLoop();
+        const sp = sphericalRef.current;
+        camera.position.set(
+          sp.radius * Math.sin(sp.phi) * Math.sin(sp.theta),
+          sp.radius * Math.cos(sp.phi),
+          sp.radius * Math.sin(sp.phi) * Math.cos(sp.theta),
+        );
+        camera.lookAt(0, 0, 0);
+        renderer.render(scene, camera);
+      }
+    };
+
+    const onVisibilityChange = () => {
+      isTabVisible = !document.hidden;
+      if (isTabVisible) {
+        startLoop();
+      } else {
+        stopLoop();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
+    const onReducedMotionChange = (ev: MediaQueryListEvent) => {
+      prefersReduced = ev.matches;
+    };
+    reducedMotionMq?.addEventListener?.("change", onReducedMotionChange);
+
+    const intersectionObserver =
+      typeof IntersectionObserver !== "undefined"
+        ? new IntersectionObserver(
+            (entries) => {
+              const visible = entries.some(
+                (entry) => entry.isIntersecting && entry.intersectionRatio >= 0.05,
+              );
+              isInViewport = visible;
+              if (visible) {
+                startLoop();
+              } else {
+                stopLoop();
+              }
+            },
+            { threshold: 0.05 },
+          )
+        : null;
+    intersectionObserver?.observe(container);
+
+    // Render immediate first frame and start visibility/viewport-guarded rAF loop
+    const spInit = sphericalRef.current;
+    camera.position.set(
+      spInit.radius * Math.sin(spInit.phi) * Math.sin(spInit.theta),
+      spInit.radius * Math.cos(spInit.phi),
+      spInit.radius * Math.sin(spInit.phi) * Math.cos(spInit.theta),
+    );
+    camera.lookAt(0, 0, 0);
+    renderer.render(scene, camera);
+    if (shouldRun()) {
+      startLoop();
+    } else {
+      stopLoop();
+    }
 
     return () => {
-      window.cancelAnimationFrame(rafId);
+      syncLoopRef.current = null;
+      stopLoop();
       resizeObserver.disconnect();
+      intersectionObserver?.disconnect();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      reducedMotionMq?.removeEventListener?.("change", onReducedMotionChange);
       renderer.domElement.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", onPointerUp);
@@ -603,9 +776,37 @@ export const ProteinViewport3D: React.FC<ProteinViewport3DProps> = ({
           >
             {autoRotate ? t.orbitOn : t.orbitPaused}
           </button>
+          {onTogglePause && (
+            <button
+              type="button"
+              className={`cam-btn ${isPaused ? "active" : ""}`}
+              onClick={onTogglePause}
+              title="Space"
+              aria-pressed={isPaused}
+            >
+              {isPaused ? (locale === "vi" ? "CHẠY" : "PLAY") : locale === "vi" ? "DỪNG" : "PAUSE"}
+            </button>
+          )}
+          {onResetCamera && (
+            <button
+              type="button"
+              className="cam-btn"
+              onClick={onResetCamera}
+              title="R"
+            >
+              {locale === "vi" ? "ĐẶT LẠI" : "RESET"}
+            </button>
+          )}
         </div>
 
         <div className="toolbar-group">
+          <span
+            className={`fps-telemetry-pill mono ${isPaused ? "paused" : ""}`}
+            title={locale === "vi" ? "Tần số khung hình 3D trực tiếp" : "Live 3D Frame Telemetry"}
+          >
+            <span className="fps-dot" aria-hidden="true" />
+            <span ref={fpsPillRef}>{isPaused ? "PAUSED | 0.0 ms" : "60 FPS | 16.7 ms"}</span>
+          </span>
           <span className={`status-pill ${statusTone}`}>
             {docking.bindingState.replace(/_/g, " ")}
           </span>

@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useMemo, useState } from "react";
+import React, { Suspense, lazy, useEffect, useMemo, useState } from "react";
 import {
   AdmetInput,
   LIGANDS_SPEC,
@@ -10,6 +10,7 @@ import {
   listTargets,
 } from "./engines/proteinEngine";
 import { Locale, TRANSLATIONS } from "./i18n/translations";
+import { matchStudioShortcut } from "./utils/studioMotion";
 
 // Lazy-loaded scientific workbenches for minimal initial entry bundle
 const ProteinViewport3D = lazy(() =>
@@ -32,6 +33,13 @@ const InverseFoldLab = lazy(() =>
 );
 
 type WorkbenchTab = "DOCKING" | "RAMACHANDRAN" | "ADMET" | "MD_PKPD" | "INVERSE_FOLD";
+const WORKBENCH_TABS: readonly WorkbenchTab[] = [
+  "DOCKING",
+  "RAMACHANDRAN",
+  "ADMET",
+  "MD_PKPD",
+  "INVERSE_FOLD",
+];
 
 function formatKd(kdNm: number): string {
   if (kdNm < 1.0) return `${(kdNm * 1000).toFixed(0)} pM`;
@@ -62,8 +70,41 @@ export const App: React.FC = () => {
 
   const [locale, setLocale] = useState<Locale>("en");
   const [activeTab, setActiveTab] = useState<WorkbenchTab>("DOCKING");
+  const [isScenePaused, setIsScenePaused] = useState<boolean>(false);
+  const [cameraResetSeq, setCameraResetSeq] = useState<number>(0);
+  const [showShortcuts, setShowShortcuts] = useState<boolean>(false);
   const [targetId, setTargetId] = useState<string>("egfr-kinase");
   const [ligandId, setLigandId] = useState<string>("osimertinib");
+
+  useEffect(() => {
+    const onKeyDown = (ev: KeyboardEvent) => {
+      const action = matchStudioShortcut(ev, WORKBENCH_TABS.length);
+      if (!action) return;
+      switch (action.type) {
+        case "tab":
+          setActiveTab(WORKBENCH_TABS[action.index]);
+          break;
+        case "togglePlay":
+          ev.preventDefault();
+          setIsScenePaused((prev) => !prev);
+          break;
+        case "resetCamera":
+          setCameraResetSeq((n) => n + 1);
+          break;
+        case "toggleLocale":
+          setLocale((prev) => (prev === "en" ? "vi" : "en"));
+          break;
+        case "toggleShortcuts":
+          setShowShortcuts((prev) => !prev);
+          break;
+        case "closeShortcuts":
+          setShowShortcuts(false);
+          break;
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   // Live 3D Docking Pose & Physicochemical Conditions
   const [offsetX, setOffsetX] = useState<number>(0);
@@ -253,6 +294,16 @@ export const App: React.FC = () => {
               VI
             </button>
           </div>
+          <button
+            type="button"
+            className={`shortcut-trigger-btn mono ${showShortcuts ? "active" : ""}`}
+            aria-expanded={showShortcuts}
+            aria-label={locale === "vi" ? "Phím tắt Studio (?)" : "Studio Keyboard Shortcuts (?)"}
+            title={locale === "vi" ? "Phím tắt (?)" : "Keyboard Shortcuts (?)"}
+            onClick={() => setShowShortcuts((prev) => !prev)}
+          >
+            ?
+          </button>
         </div>
       </header>
 
@@ -365,6 +416,10 @@ export const App: React.FC = () => {
                   selectedResSeq={selectedResSeq}
                   onSelectResidue={(seq) => setSelectedResSeq(seq)}
                   locale={locale}
+                  isPaused={isScenePaused}
+                  onTogglePause={() => setIsScenePaused((prev) => !prev)}
+                  cameraResetSeq={cameraResetSeq}
+                  onResetCamera={() => setCameraResetSeq((n) => n + 1)}
                 />
               </Suspense>
 
@@ -642,6 +697,45 @@ export const App: React.FC = () => {
         <span>{t.footerLeft}</span>
         <span>{t.footerRight}</span>
       </footer>
+
+      {showShortcuts && (
+        <aside
+          className="studio-shortcut-pill"
+          role="dialog"
+          aria-label={locale === "vi" ? "Phím tắt Studio" : "Studio Keyboard Shortcuts"}
+        >
+          <div className="shortcut-pill-head">
+            <span className="mono shortcut-pill-title">
+              {locale === "vi" ? "PHÍM TẮT STUDIO" : "STUDIO SHORTCUTS"}
+            </span>
+            <button
+              type="button"
+              className="cam-btn"
+              onClick={() => setShowShortcuts(false)}
+              aria-label="Close shortcuts"
+            >
+              ESC
+            </button>
+          </div>
+          <div className="shortcut-pill-grid mono">
+            <span className="shortcut-item">
+              <kbd>1-5</kbd> {locale === "vi" ? "Chuyển tab" : "Switch tabs"}
+            </span>
+            <span className="shortcut-item">
+              <kbd>Space</kbd> {locale === "vi" ? "Chạy / Dừng 3D" : "Play / Pause 3D"}
+            </span>
+            <span className="shortcut-item">
+              <kbd>R</kbd> {locale === "vi" ? "Đặt lại camera" : "Reset camera"}
+            </span>
+            <span className="shortcut-item">
+              <kbd>L</kbd> {locale === "vi" ? "Đổi EN / VI" : "Toggle EN / VI"}
+            </span>
+            <span className="shortcut-item">
+              <kbd>?</kbd> {locale === "vi" ? "Bảng phím tắt" : "Toggle legend"}
+            </span>
+          </div>
+        </aside>
+      )}
     </div>
   );
 };

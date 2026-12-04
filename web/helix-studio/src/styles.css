@@ -28,6 +28,8 @@ body {
   color: var(--ink-primary);
   font-family: var(--font-display);
   -webkit-font-smoothing: antialiased;
+  overflow-x: clip;
+  overscroll-behavior: contain;
 }
 
 code,
@@ -1537,5 +1539,162 @@ input[type="range"] {
     left: 10px;
     bottom: 10px;
     padding: 7px 9px;
+  }
+}
+
+/* Wave 9 VIP Pro Ultra Smoothness, FPS Telemetry & Studio Shortcuts */
+.tab-btn,
+.cam-btn,
+.preset-btn,
+.lang-btn,
+.seg-btn,
+.telemetry-card,
+.shortcut-trigger-btn {
+  transition:
+    background-color 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    color 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.panel-card.target-brief,
+.lab-footer {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 240px;
+}
+
+.fasta-pre,
+.contact-table {
+  overscroll-behavior: contain;
+}
+
+.fps-telemetry-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border: 1px solid #5eead4;
+  background: #ccfbf1;
+  color: #0f766e;
+  font-size: 0.67rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.fps-telemetry-pill.paused {
+  border-color: #fcd34d;
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.fps-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.shortcut-trigger-btn {
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--hairline);
+  background: var(--surface-canvas);
+  color: var(--ink-secondary);
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.shortcut-trigger-btn:hover,
+.shortcut-trigger-btn.active {
+  border-color: var(--cobalt);
+  background: var(--cobalt);
+  color: #ffffff;
+}
+
+.studio-shortcut-pill {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 60;
+  width: min(360px, calc(100vw - 24px));
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid #93c5fd;
+  box-shadow: 0 12px 32px rgba(29, 78, 216, 0.14);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  animation: shortcutPillIn 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.shortcut-pill-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.shortcut-pill-title {
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--cobalt);
+}
+
+.shortcut-pill-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px 10px;
+  font-size: 0.72rem;
+  color: var(--ink-secondary);
+}
+
+.shortcut-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.shortcut-item kbd {
+  font-family: var(--font-mono);
+  font-size: 0.67rem;
+  font-weight: 700;
+  padding: 2px 6px;
+  border: 1px solid var(--hairline);
+  background: var(--surface-subtle);
+  color: var(--ink-primary);
+  white-space: nowrap;
+}
+
+@keyframes shortcutPillIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }
