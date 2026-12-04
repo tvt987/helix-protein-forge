@@ -1,0 +1,346 @@
+openapi: 3.1.0
+info:
+  title: Helix Protein Forge Biophysics Engine API
+  version: 1.0.0
+  summary: Computational structural biology, parametric protein folding pLDDT, molecular docking, mutation ddG stability scanning, and ADMET scoring.
+  description: >
+    Deterministic REST API providing parametric 3D C-alpha protein folding for curated therapeutic drug targets,
+    Ramachandran (phi, psi) steric validation, Vina-inspired molecular docking with exact Gibbs free energy Kd (nM) thermodynamics,
+    single-point and deep mutational ddG scanning, Lipinski Rule-of-5 / Bickerton QED / BBB ADMET scoring, and RCSB PDB/mmCIF coordinate serialization.
+  contact:
+    name: Truong Van Tinh
+    url: https://github.com/tvt987/helix-protein-forge
+servers:
+  - url: http://localhost:8006
+    description: Local Docker / FastAPI development server
+paths:
+  /health:
+    get:
+      operationId: getHealth
+      summary: Service health and loaded catalog telemetry
+      responses:
+        "200":
+          description: Service healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, service, version, targetsLoaded, ligandsLoaded]
+                properties:
+                  status:
+                    type: string
+                    example: ok
+                  service:
+                    type: string
+                    example: helix-biophysics-engine
+                  version:
+                    type: string
+                    example: 1.0.0
+                  targetsLoaded:
+                    type: integer
+                    example: 4
+                  ligandsLoaded:
+                    type: integer
+                    example: 5
+  /api/v1/protein/targets:
+    get:
+      operationId: listTargetsAndLigands
+      summary: List curated therapeutic protein targets and small-molecule ligands
+      responses:
+        "200":
+          description: Target and ligand catalog
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [targets, ligands]
+                properties:
+                  targets:
+                    type: array
+                    items:
+                      type: object
+                  ligands:
+                    type: array
+                    items:
+                      type: object
+  /api/v1/protein/structure:
+    get:
+      operationId: getProteinStructure
+      summary: Generate parametric 3D C-alpha backbone, pLDDT confidence scores, and Ramachandran classification
+      parameters:
+        - name: target_id
+          in: query
+          required: false
+          description: Curated target identifier (egfr-kinase, sars-mpro, glp1r-agonist, kras-g12c)
+          schema:
+            type: string
+            default: egfr-kinase
+      responses:
+        "200":
+          description: Generated 3D structure with residue-level pLDDT and dihedral validation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProteinStructureResponse"
+        "404":
+          description: Unknown target_id
+  /api/v1/docking/evaluate:
+    post:
+      operationId: evaluateMolecularDocking
+      summary: Evaluate Vina-inspired docking free energy (dG kcal/mol), Kd (nM), pKd, H-bond bridges, and steric clashes
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DockingRequest"
+      responses:
+        "200":
+          description: Thermodynamic docking evaluation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DockingResponse"
+        "404":
+          description: Unknown target_id or ligand_id
+  /api/v1/mutation/scan:
+    post:
+      operationId: scanPointMutation
+      summary: Compute single-point mutation folding ddG, binding resistance ddG_bind, and optional 20-AA deep mutational scan
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MutationScanRequest"
+      responses:
+        "200":
+          description: Mutation stability and resistance telemetry
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  pointMutation:
+                    type: object
+                  deepMutationalScan:
+                    type: array
+                    items:
+                      type: object
+        "400":
+          description: Invalid target, residue index, or amino acid code
+  /api/v1/admet/lipinski:
+    post:
+      operationId: evaluateAdmetLipinski
+      summary: Evaluate Lipinski Rule-of-5, Veber oral bioavailability, Bickerton QED, and Clark logBB CNS permeability
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdmetRequest"
+      responses:
+        "200":
+          description: Complete ADMET drug-likeness report
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdmetResponse"
+  /api/v1/export/structure:
+    post:
+      operationId: exportStructureCoordinates
+      summary: Serialize protein backbone and docked ligand coordinates into RCSB PDB or PDBx/mmCIF text
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/DockingRequest"
+                - type: object
+                  properties:
+                    format:
+                      type: string
+                      enum: [pdb, mmcif]
+                      default: pdb
+      responses:
+        "200":
+          description: Standards-compliant PDB or mmCIF coordinate text
+          content:
+            text/plain:
+              schema:
+                type: string
+        "404":
+          description: Unknown target_id or ligand_id
+components:
+  schemas:
+    DockingRequest:
+      type: object
+      properties:
+        target_id:
+          type: string
+          default: egfr-kinase
+        ligand_id:
+          type: string
+          default: osimertinib
+        offset_x:
+          type: number
+          minimum: -5.0
+          maximum: 5.0
+          default: 0.0
+        offset_y:
+          type: number
+          minimum: -5.0
+          maximum: 5.0
+          default: 0.0
+        offset_z:
+          type: number
+          minimum: -5.0
+          maximum: 5.0
+          default: 0.0
+        torsion_deg:
+          type: number
+          minimum: -180.0
+          maximum: 180.0
+          default: 0.0
+        temperature_k:
+          type: number
+          minimum: 250.0
+          maximum: 360.0
+          default: 298.15
+        ph:
+          type: number
+          minimum: 4.0
+          maximum: 10.0
+          default: 7.4
+    MutationScanRequest:
+      type: object
+      properties:
+        target_id:
+          type: string
+          default: egfr-kinase
+        res_seq:
+          type: integer
+          minimum: 1
+          default: 790
+        mutant_aa:
+          type: [string, "null"]
+          minLength: 1
+          maxLength: 1
+          example: M
+        include_deep_scan:
+          type: boolean
+          default: false
+    AdmetRequest:
+      type: object
+      required: [molecular_weight, log_p, hbond_donors, hbond_acceptors, tpsa]
+      properties:
+        compound_name:
+          type: string
+          default: Custom Candidate
+        molecular_weight:
+          type: number
+          exclusiveMinimum: 0.0
+          maximum: 2500.0
+        log_p:
+          type: number
+          minimum: -6.0
+          maximum: 12.0
+        hbond_donors:
+          type: integer
+          minimum: 0
+          maximum: 30
+        hbond_acceptors:
+          type: integer
+          minimum: 0
+          maximum: 40
+        tpsa:
+          type: number
+          minimum: 0.0
+          maximum: 500.0
+        rotatable_bonds:
+          type: integer
+          default: 5
+        aromatic_rings:
+          type: integer
+          default: 2
+        structural_alerts:
+          type: integer
+          default: 0
+    ProteinStructureResponse:
+      type: object
+      required: [targetId, name, pdbId, residueCount, meanPlddt, ramachandranSummary, residues]
+      properties:
+        targetId:
+          type: string
+        name:
+          type: string
+        pdbId:
+          type: string
+        residueCount:
+          type: integer
+        meanPlddt:
+          type: number
+        ramachandranSummary:
+          type: object
+        residues:
+          type: array
+          items:
+            type: object
+    DockingResponse:
+      type: object
+      required: [targetId, ligandId, deltaGKcalMol, kdNm, pKd, bindingState, hbondCount, clashCount]
+      properties:
+        targetId:
+          type: string
+        ligandId:
+          type: string
+        deltaGKcalMol:
+          type: number
+        kdNm:
+          type: number
+        pKd:
+          type: number
+        ligandEfficiency:
+          type: number
+        bindingState:
+          type: string
+          enum: [NANOMOLAR_LOCK, SUBMICROMOLAR, WEAK_BINDER, STERIC_CLASH]
+        hbondCount:
+          type: integer
+        clashCount:
+          type: integer
+        energyBreakdown:
+          type: object
+        hbonds:
+          type: array
+          items:
+            type: object
+        clashes:
+          type: array
+          items:
+            type: object
+    AdmetResponse:
+      type: object
+      required: [compoundName, lipinskiViolations, lipinskiPass, veberPass, qedScore, logBB, bbbPermeability]
+      properties:
+        compoundName:
+          type: string
+        lipinskiViolations:
+          type: integer
+        lipinskiPass:
+          type: boolean
+        veberPass:
+          type: boolean
+        qedScore:
+          type: number
+        logBB:
+          type: number
+        bbbPermeability:
+          type: string
+        giAbsorption:
+          type: string
+        rules:
+          type: array
+          items:
+            type: object

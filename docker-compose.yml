@@ -1,0 +1,23 @@
+services:
+  biophysics-engine:
+    build:
+      context: ./services/biophysics-engine-python
+      dockerfile: Dockerfile
+    container_name: helix-biophysics-engine
+    ports:
+      - "8006:8006"
+    environment:
+      - PYTHONUNBUFFERED=1
+    restart: unless-stopped
+
+  helix-studio:
+    image: node:22-alpine
+    container_name: helix-studio-web
+    working_dir: /app
+    volumes:
+      - ./web/helix-studio:/app
+    ports:
+      - "5176:5176"
+    command: sh -c "npm ci && npm run dev -- --host 0.0.0.0 --port 5176"
+    depends_on:
+      - biophysics-engine

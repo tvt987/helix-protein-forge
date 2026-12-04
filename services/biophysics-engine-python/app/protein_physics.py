@@ -1,0 +1,1552 @@
+"""Parametric 3D protein folding, Ramachandran geometry, molecular docking,
+mutation ddG stability scanning, Lipinski/ADMET scoring, and PDB/mmCIF export.
+
+Designed for 1:1 deterministic parity with web/helix-studio/src/engines/proteinEngine.ts.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import Any, Literal
+
+# Fundamental physical constants
+R_KCAL_MOL_K: float = 0.00198720425864083
+T_STD_K: float = 298.15
+HBOND_OPT_DIST: float = 2.80
+HBOND_MAX_DIST: float = 3.50
+HBOND_MIN_DIST: float = 2.20
+HBOND_OPT_ENERGY: float = -2.20
+CLASH_DIST_THRESHOLD: float = 2.35
+SEVERE_CLASH_THRESHOLD: float = 2.00
+
+SecondaryStructure = Literal["HELIX", "SHEET", "LOOP"]
+RamachandranClass = Literal["FAVORED", "ALLOWED", "OUTLIER"]
+InteractionRole = Literal["DONOR", "ACCEPTOR", "DUAL_HBOND", "HYDROPHOBIC", "AROMATIC"]
+
+
+@dataclass(frozen=True)
+class AminoAcidProps:
+    code1: str
+    code3: str
+    name: str
+    hydropathy: float
+    volume: float
+    charge: float
+    hbond_capable: bool
+    helix_propensity: float
+    beta_propensity: float
+    aromatic: bool
+    role: InteractionRole
+    pka: float | None = None
+
+
+AMINO_ACIDS: dict[str, AminoAcidProps] = {
+    "A": AminoAcidProps("A", "ALA", "Alanine", 1.8, 88.6, 0.0, False, 0.00, 0.47, False, "HYDROPHOBIC"),
+    "R": AminoAcidProps("R", "ARG", "Arginine", -4.5, 173.4, 1.0, True, 0.21, 0.45, False, "DONOR", 12.48),
+    "N": AminoAcidProps("N", "ASN", "Asparagine", -3.5, 114.1, 0.0, True, 0.65, 0.54, False, "DUAL_HBOND"),
+    "D": AminoAcidProps("D", "ASP", "Aspartate", -3.5, 111.1, -1.0, True, 0.69, 0.94, False, "ACCEPTOR", 3.90),
+    "C": AminoAcidProps("C", "CYS", "Cysteine", 2.5, 108.5, 0.0, True, 0.68, 0.25, False, "DUAL_HBOND", 8.30),
+    "Q": AminoAcidProps("Q", "GLN", "Glutamine", -3.5, 143.8, 0.0, True, 0.39, 0.38, False, "DUAL_HBOND"),
+    "E": AminoAcidProps("E", "GLU", "Glutamate", -3.5, 138.4, -1.0, True, 0.40, 0.72, False, "ACCEPTOR", 4.25),
+    "G": AminoAcidProps("G", "GLY", "Glycine", -0.4, 60.1, 0.0, False, 1.00, 1.20, False, "HYDROPHOBIC"),
+    "H": AminoAcidProps("H", "HIS", "Histidine", -3.2, 153.2, 0.1, True, 0.61, 0.56, True, "DUAL_HBOND", 6.04),
+    "I": AminoAcidProps("I", "ILE", "Isoleucine", 4.5, 166.7, 0.0, False, 0.41, 0.00, False, "HYDROPHOBIC"),
+    "L": AminoAcidProps("L", "LEU", "Leucine", 3.8, 166.7, 0.0, False, 0.21, 0.32, False, "HYDROPHOBIC"),
+    "K": AminoAcidProps("K", "LYS", "Lysine", -3.9, 168.6, 1.0, True, 0.26, 0.58, False, "DONOR", 10.53),
+    "M": AminoAcidProps("M", "MET", "Methionine", 1.9, 162.9, 0.0, True, 0.24, 0.36, False, "DUAL_HBOND"),
+    "F": AminoAcidProps("F", "PHE", "Phenylalanine", 2.8, 189.9, 0.0, False, 0.54, 0.14, True, "AROMATIC"),
+    "P": AminoAcidProps("P", "PRO", "Proline", -1.6, 112.7, 0.0, False, 3.16, 2.40, False, "HYDROPHOBIC"),
+    "S": AminoAcidProps("S", "SER", "Serine", -0.8, 89.0, 0.0, True, 0.50, 0.30, False, "DUAL_HBOND"),
+    "T": AminoAcidProps("T", "THR", "Threonine", -0.7, 116.1, 0.0, True, 0.66, 0.17, False, "DUAL_HBOND"),
+    "W": AminoAcidProps("W", "TRP", "Tryptophan", -0.9, 227.8, 0.0, True, 0.49, 0.24, True, "AROMATIC"),
+    "Y": AminoAcidProps("Y", "TYR", "Tyrosine", -1.3, 193.6, 0.0, True, 0.53, 0.11, True, "DUAL_HBOND", 10.07),
+    "V": AminoAcidProps("V", "VAL", "Valine", 4.2, 140.0, 0.0, False, 0.61, 0.06, False, "HYDROPHOBIC"),
+}
+
+
+def _r(val: float, digits: int = 4) -> float:
+    return round(val, digits)
+
+
+def _v_add(a: tuple[float, float, float], b: tuple[float, float, float]) -> tuple[float, float, float]:
+    return (a[0] + b[0], a[1] + b[1], a[2] + b[2])
+
+
+def _v_scale(a: tuple[float, float, float], s: float) -> tuple[float, float, float]:
+    return (a[0] * s, a[1] * s, a[2] * s)
+
+
+def _v_cross(a: tuple[float, float, float], b: tuple[float, float, float]) -> tuple[float, float, float]:
+    return (
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    )
+
+
+def _v_norm(a: tuple[float, float, float]) -> float:
+    return math.sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2])
+
+
+def _v_unit(a: tuple[float, float, float]) -> tuple[float, float, float]:
+    n = _v_norm(a)
+    if n < 1e-9:
+        return (0.0, 0.0, 1.0)
+    return (a[0] / n, a[1] / n, a[2] / n)
+
+
+def _v_dist(a: tuple[float, float, float], b: tuple[float, float, float]) -> float:
+    return math.sqrt((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2)
+
+
+def _local_frame(axis: tuple[float, float, float]) -> tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]]:
+    w = _v_unit(axis)
+    ref = (0.0, 1.0, 0.0) if abs(w[1]) < 0.85 else (1.0, 0.0, 0.0)
+    u = _v_unit(_v_cross(ref, w))
+    v = _v_unit(_v_cross(w, u))
+    return (u, v, w)
+
+
+def normalize_angle(deg: float) -> float:
+    """Normalize dihedral angle into [-180.0, 180.0]."""
+    a = ((deg + 180.0) % 360.0) - 180.0
+    if a == -180.0 and deg > 0:
+        return 180.0
+    return a
+
+
+def _ellipse_val(phi: float, psi: float, c_phi: float, c_psi: float, r_phi: float, r_psi: float) -> float:
+    return ((phi - c_phi) / r_phi) ** 2 + ((psi - c_psi) / r_psi) ** 2
+
+
+def classify_ramachandran(phi: float, psi: float, aa: str = "A") -> dict[str, Any]:
+    """Classify (phi, psi) torsion pair into FAVORED, ALLOWED, or OUTLIER."""
+    p = normalize_angle(phi)
+    q = normalize_angle(psi)
+
+    favored_basins = [
+        ("ALPHA_R", -63.0, -43.0, 28.0, 26.0),
+        ("BETA", -120.0, 130.0, 42.0, 34.0),
+        ("PPII", -68.0, 142.0, 22.0, 24.0),
+        ("ALPHA_L", 58.0, 42.0, 18.0, 22.0),
+    ]
+
+    best_zone = "OUTLIER"
+    min_d2 = 999.0
+    for name, c_phi, c_psi, r_phi, r_psi in favored_basins:
+        d2 = _ellipse_val(p, q, c_phi, c_psi, r_phi, r_psi)
+        if d2 < min_d2:
+            min_d2 = d2
+            best_zone = name
+
+    if min_d2 <= 1.0:
+        energy = _r(-1.8 + 1.2 * min_d2, 3)
+        return {"classification": "FAVORED", "zone": best_zone, "energyKcalMol": energy}
+
+    allowed = min_d2 <= (1.58 ** 2)
+    if -108.0 <= p <= -42.0 and -16.0 <= q <= 42.0:
+        allowed = True
+        best_zone = "BRIDGE"
+    if aa == "G":
+        if _ellipse_val(p, q, 85.0, -145.0, 42.0, 38.0) <= 1.0 or _ellipse_val(p, q, 65.0, 38.0, 36.0, 38.0) <= 1.0:
+            allowed = True
+            best_zone = "GLY_SYMMETRIC"
+
+    if allowed:
+        energy = _r(0.2 + 0.65 * min(min_d2, 3.0), 3)
+        return {"classification": "ALLOWED", "zone": best_zone, "energyKcalMol": energy}
+
+    energy = _r(min(6.5, 2.2 + 0.55 * min_d2), 3)
+    return {"classification": "OUTLIER", "zone": "FORBIDDEN", "energyKcalMol": energy}
+
+
+# ---------------------------------------------------------------------------
+# Curated Therapeutic Protein Targets (Backbone encloses hollow pocket at 0,0,0)
+# ---------------------------------------------------------------------------
+
+TARGETS_SPEC: dict[str, dict[str, Any]] = {
+    "egfr-kinase": {
+        "id": "egfr-kinase",
+        "name": "EGFR Kinase Domain",
+        "pdbId": "4ZAU",
+        "uniprotId": "P00533",
+        "therapeuticArea": "Oncology (NSCLC Tyrosine Kinase)",
+        "defaultLigandId": "osimertinib",
+        "description": "Epidermal growth factor receptor catalytic kinase domain surrounding the ATP-competitive hinge (Met793), gatekeeper (Thr790), covalent rim (Cys795), and activation loop (Leu858).",
+        "segments": [
+            {
+                "name": "Beta-1 N-Lobe",
+                "ss": "SHEET",
+                "sequence": "IPVAIK",
+                "startResSeq": 740,
+                "origin": (-9.0, 9.2, -7.6),
+                "axis": (0.88, -0.14, 0.45),
+                "plddtBase": 91.5,
+            },
+            {
+                "name": "P-Loop",
+                "ss": "LOOP",
+                "sequence": "ELREA",
+                "startResSeq": 746,
+                "plddtBase": 63.0,
+                "loopApex": (2.5, 10.6, -2.2),
+            },
+            {
+                "name": "Alpha-C Helix",
+                "ss": "HELIX",
+                "sequence": "ATSPKANKEIL",
+                "startResSeq": 755,
+                "origin": (8.8, 7.6, -3.5),
+                "axis": (0.10, -0.95, 0.30),
+                "plddtBase": 95.2,
+            },
+            {
+                "name": "Hinge & Gatekeeper",
+                "ss": "LOOP",
+                "sequence": "TQLMPC",
+                "startResSeq": 790,
+                "plddtBase": 74.5,
+                "loopApex": (6.4, -8.8, 5.4),
+            },
+            {
+                "name": "Catalytic Beta-2",
+                "ss": "SHEET",
+                "sequence": "VHRDLA",
+                "startResSeq": 835,
+                "origin": (-1.8, -8.8, 4.8),
+                "axis": (-0.86, 0.24, -0.45),
+                "plddtBase": 88.8,
+            },
+            {
+                "name": "Activation Loop (DFG)",
+                "ss": "LOOP",
+                "sequence": "DFGLAKL",
+                "startResSeq": 855,
+                "plddtBase": 54.0,
+                "loopApex": (-11.2, 1.2, 3.2),
+            },
+            {
+                "name": "C-Lobe Alpha-E Helix",
+                "ss": "HELIX",
+                "sequence": "GAEEKEY",
+                "startResSeq": 862,
+                "origin": (-8.4, 3.0, -6.8),
+                "axis": (0.58, -0.28, -0.76),
+                "plddtBase": 93.4,
+            },
+        ],
+        "pocketAnchors": [
+            {"resSeq": 790, "label": "Thr790 Gatekeeper", "tip": (3.60, 3.48, 0.22), "role": "DUAL_HBOND", "burial": 0.92},
+            {"resSeq": 793, "label": "Met793 Hinge", "tip": (-3.64, 3.30, 0.04), "role": "DUAL_HBOND", "burial": 0.88},
+            {"resSeq": 795, "label": "Cys795 Covalent Rim", "tip": (4.04, -4.26, 0.28), "role": "DUAL_HBOND", "burial": 0.76},
+            {"resSeq": 745, "label": "Lys745 Catalytic", "tip": (0.00, 5.65, -0.18), "role": "DONOR", "burial": 0.86},
+            {"resSeq": 855, "label": "Asp855 DFG Motif", "tip": (-3.78, -3.54, -0.20), "role": "ACCEPTOR", "burial": 0.90},
+            {"resSeq": 758, "label": "Pro758 Hydrophobic Back", "tip": (0.20, 0.18, -5.28), "role": "HYDROPHOBIC", "burial": 0.94},
+            {"resSeq": 858, "label": "Leu858 Activation Core", "tip": (0.05, -6.35, 0.06), "role": "HYDROPHOBIC", "burial": 0.91},
+            {"resSeq": 742, "label": "Val742 Roof Clamp", "tip": (0.26, 0.16, 5.26), "role": "HYDROPHOBIC", "burial": 0.85},
+        ],
+        "clinicalMutations": [
+            {"code": "T790M", "resSeq": 790, "mutantAa": "M", "note": "Classic 1st-gen TKI gatekeeper resistance mutation"},
+            {"code": "L858R", "resSeq": 858, "mutantAa": "R", "note": "Activating exon 21 NSCLC driver mutation"},
+            {"code": "C795S", "resSeq": 795, "mutantAa": "S", "note": "Abolishes covalent Michael acceptor anchor (C797S analog)"},
+            {"code": "K745A", "resSeq": 745, "mutantAa": "A", "note": "Catalytic Lys-Glu salt bridge loss-of-function"},
+        ],
+    },
+    "sars-mpro": {
+        "id": "sars-mpro",
+        "name": "SARS-CoV-2 Mpro Protease",
+        "pdbId": "7RFW",
+        "uniprotId": "P0DTD1",
+        "therapeuticArea": "Antiviral (3CLpro Main Protease)",
+        "defaultLigandId": "nirmatrelvir",
+        "description": "Coronavirus 3C-like cysteine protease active site featuring the His41-Cys145 catalytic dyad, S1 specificity pocket (Glu166, His163), and oxyanion hole.",
+        "segments": [
+            {
+                "name": "Domain I Beta-1",
+                "ss": "SHEET",
+                "sequence": "PRHVICT",
+                "startResSeq": 39,
+                "origin": (-9.2, 9.4, -7.8),
+                "axis": (0.88, -0.14, 0.45),
+                "plddtBase": 90.2,
+            },
+            {
+                "name": "Catalytic His41 Loop",
+                "ss": "LOOP",
+                "sequence": "SEDMLN",
+                "startResSeq": 46,
+                "plddtBase": 66.5,
+                "loopApex": (2.8, 10.2, -1.8),
+            },
+            {
+                "name": "Alpha-1 Core Helix",
+                "ss": "HELIX",
+                "sequence": "PNYEDLLIRK",
+                "startResSeq": 52,
+                "origin": (8.8, 7.2, -3.2),
+                "axis": (0.08, -0.95, 0.30),
+                "plddtBase": 94.8,
+            },
+            {
+                "name": "Substrate Beta-2",
+                "ss": "SHEET",
+                "sequence": "NGSCGSV",
+                "startResSeq": 142,
+                "origin": (6.4, -8.2, 3.6),
+                "axis": (-0.90, 0.14, 0.41),
+                "plddtBase": 87.6,
+            },
+            {
+                "name": "S1 Specificity Loop",
+                "ss": "LOOP",
+                "sequence": "YMHHMEL",
+                "startResSeq": 161,
+                "plddtBase": 58.5,
+                "loopApex": (-10.6, -2.6, 5.2),
+            },
+            {
+                "name": "Domain II Alpha-2 Helix",
+                "ss": "HELIX",
+                "sequence": "PTGVHAGTD",
+                "startResSeq": 168,
+                "origin": (-8.4, 2.2, -6.2),
+                "axis": (0.62, 0.28, -0.73),
+                "plddtBase": 92.6,
+            },
+        ],
+        "pocketAnchors": [
+            {"resSeq": 41, "label": "His41 Catalytic Base", "tip": (-3.64, 3.30, 0.06), "role": "DUAL_HBOND", "burial": 0.90},
+            {"resSeq": 145, "label": "Cys145 Nucleophile", "tip": (4.06, -4.24, 0.26), "role": "DUAL_HBOND", "burial": 0.94},
+            {"resSeq": 166, "label": "Glu166 S1 Subpocket", "tip": (-3.76, -3.56, -0.20), "role": "ACCEPTOR", "burial": 0.87},
+            {"resSeq": 163, "label": "His163 S1 Lactam Donor", "tip": (3.62, 3.46, 0.24), "role": "DUAL_HBOND", "burial": 0.91},
+            {"resSeq": 144, "label": "Ser144 Oxyanion Hole", "tip": (-0.02, 5.65, -0.20), "role": "DUAL_HBOND", "burial": 0.84},
+            {"resSeq": 49, "label": "Met49 S2 Hydrophobic", "tip": (0.20, 0.16, -5.28), "role": "HYDROPHOBIC", "burial": 0.88},
+            {"resSeq": 165, "label": "Met165 S4 Wall", "tip": (0.05, -6.34, 0.08), "role": "HYDROPHOBIC", "burial": 0.89},
+            {"resSeq": 54, "label": "Tyr54 Lid", "tip": (0.30, 0.18, 5.24), "role": "AROMATIC", "burial": 0.82},
+        ],
+        "clinicalMutations": [
+            {"code": "E166V", "resSeq": 166, "mutantAa": "V", "note": "Primary clinical Paxlovid/nirmatrelvir resistance mutation"},
+            {"code": "H41A", "resSeq": 41, "mutantAa": "A", "note": "Inactivates catalytic dyad proton shuttle"},
+            {"code": "C145S", "resSeq": 145, "mutantAa": "S", "note": "Disrupts covalent thioimidate warhead adduct"},
+            {"code": "S144A", "resSeq": 144, "mutantAa": "A", "note": "Destabilizes oxyanion transition-state hole"},
+        ],
+    },
+    "glp1r-agonist": {
+        "id": "glp1r-agonist",
+        "name": "GLP-1R Peptide Agonist Complex",
+        "pdbId": "6X18",
+        "uniprotId": "P43220",
+        "therapeuticArea": "Metabolic / Endocrine (Class B GPCR)",
+        "defaultLigandId": "orforglipron",
+        "description": "Glucagon-like peptide-1 receptor transmembrane orthosteric cavity (TM1/TM2/TM7 helices) coupled to small-molecule and incretin agonist recognition.",
+        "segments": [
+            {
+                "name": "TM1 Orthosteric Helix",
+                "ss": "HELIX",
+                "sequence": "WLYTVGYYLSLTT",
+                "startResSeq": 145,
+                "origin": (-8.8, 9.2, -3.2),
+                "axis": (0.14, -0.95, 0.28),
+                "plddtBase": 94.1,
+            },
+            {
+                "name": "ECL1 Extracellular Loop",
+                "ss": "LOOP",
+                "sequence": "GSRWPE",
+                "startResSeq": 185,
+                "plddtBase": 51.5,
+                "loopApex": (0.6, -9.8, 6.4),
+            },
+            {
+                "name": "TM2 Polar Network Helix",
+                "ss": "HELIX",
+                "sequence": "KLKCRNLFFLNY",
+                "startResSeq": 191,
+                "origin": (8.8, -8.4, 2.4),
+                "axis": (-0.08, 0.94, -0.33),
+                "plddtBase": 95.6,
+            },
+            {
+                "name": "Orthosteric Hinge Loop",
+                "ss": "LOOP",
+                "sequence": "YQGEV",
+                "startResSeq": 360,
+                "plddtBase": 62.0,
+                "loopApex": (2.8, 10.4, -6.2),
+            },
+            {
+                "name": "TM7 Activation Helix",
+                "ss": "HELIX",
+                "sequence": "EFLLFCLN",
+                "startResSeq": 365,
+                "origin": (-3.6, 7.6, -7.8),
+                "axis": (-0.34, -0.88, 0.33),
+                "plddtBase": 93.2,
+            },
+        ],
+        "pocketAnchors": [
+            {"resSeq": 191, "label": "Lys191 Orthosteric Anchor", "tip": (3.62, 3.48, 0.22), "role": "DONOR", "burial": 0.89},
+            {"resSeq": 195, "label": "Arg195 Polar Network", "tip": (-3.64, 3.30, 0.06), "role": "DONOR", "burial": 0.92},
+            {"resSeq": 365, "label": "Glu365 TM7 Clamp", "tip": (-3.78, -3.54, -0.20), "role": "ACCEPTOR", "burial": 0.91},
+            {"resSeq": 152, "label": "Tyr152 TM1 H-Bond", "tip": (4.06, -4.24, 0.28), "role": "DUAL_HBOND", "burial": 0.86},
+            {"resSeq": 196, "label": "Asn196 Activation Switch", "tip": (-0.04, 5.65, -0.20), "role": "DUAL_HBOND", "burial": 0.87},
+            {"resSeq": 145, "label": "Trp145 Aromatic Lid", "tip": (0.20, 0.18, -5.32), "role": "AROMATIC", "burial": 0.93},
+            {"resSeq": 368, "label": "Leu368 Hydrophobic Floor", "tip": (0.04, -6.38, 0.06), "role": "HYDROPHOBIC", "burial": 0.90},
+            {"resSeq": 199, "label": "Phe199 Aromatic Pocket", "tip": (0.28, 0.16, 5.30), "role": "AROMATIC", "burial": 0.88},
+        ],
+        "clinicalMutations": [
+            {"code": "R195A", "resSeq": 195, "mutantAa": "A", "note": "Abolishes key GLP-1R orthosteric salt bridge"},
+            {"code": "Y152F", "resSeq": 152, "mutantAa": "F", "note": "Removes TM1 phenolic H-bond donor"},
+            {"code": "W145A", "resSeq": 145, "mutantAa": "A", "note": "Collapses small-molecule agonist aromatic lid"},
+            {"code": "E365D", "resSeq": 365, "mutantAa": "D", "note": "Shortens TM7 polar carboxylate tether"},
+        ],
+    },
+    "kras-g12c": {
+        "id": "kras-g12c",
+        "name": "KRAS G12C Oncoprotein",
+        "pdbId": "6OIM",
+        "uniprotId": "P01116",
+        "therapeuticArea": "Oncology (Switch-II Allosteric GTPase)",
+        "defaultLigandId": "sotorasib",
+        "description": "Oncogenic KRAS G12C GDP-bound GTPase displaying the induced Switch-II allosteric pocket flanked by Cys12, His95, Tyr96, and Gln61.",
+        "segments": [
+            {
+                "name": "Core Beta-1 Strand",
+                "ss": "SHEET",
+                "sequence": "LVVVGA",
+                "startResSeq": 6,
+                "origin": (-9.2, 9.2, -7.6),
+                "axis": (0.88, -0.14, 0.45),
+                "plddtBase": 92.4,
+            },
+            {
+                "name": "P-Loop (G12C)",
+                "ss": "LOOP",
+                "sequence": "CGVGK",
+                "startResSeq": 12,
+                "plddtBase": 72.0,
+                "loopApex": (2.6, 10.2, -2.0),
+            },
+            {
+                "name": "Alpha-1 Helix",
+                "ss": "HELIX",
+                "sequence": "SALTIQLIQ",
+                "startResSeq": 17,
+                "origin": (8.6, 7.4, -3.4),
+                "axis": (0.10, -0.95, 0.30),
+                "plddtBase": 95.0,
+            },
+            {
+                "name": "Switch-I Loop",
+                "ss": "LOOP",
+                "sequence": "DEYDP",
+                "startResSeq": 30,
+                "plddtBase": 47.5,
+                "loopApex": (6.2, -8.8, 5.0),
+            },
+            {
+                "name": "Core Beta-2 Strand",
+                "ss": "SHEET",
+                "sequence": "ILDTAG",
+                "startResSeq": 55,
+                "origin": (-2.0, -8.8, 4.4),
+                "axis": (-0.88, 0.24, -0.41),
+                "plddtBase": 89.4,
+            },
+            {
+                "name": "Switch-II Loop (Q61)",
+                "ss": "LOOP",
+                "sequence": "QEEYS",
+                "startResSeq": 61,
+                "plddtBase": 53.0,
+                "loopApex": (-10.8, 1.0, 3.6),
+            },
+            {
+                "name": "Alpha-2 Switch-II Helix",
+                "ss": "HELIX",
+                "sequence": "AMRDQYMHYR",
+                "startResSeq": 88,
+                "origin": (-8.4, 3.2, -6.4),
+                "axis": (0.54, -0.32, -0.78),
+                "plddtBase": 93.8,
+            },
+        ],
+        "pocketAnchors": [
+            {"resSeq": 12, "label": "Cys12 Covalent Warhead", "tip": (4.04, -4.24, 0.28), "role": "DUAL_HBOND", "burial": 0.90},
+            {"resSeq": 95, "label": "His95 Switch-II Groove", "tip": (-3.64, 3.32, 0.04), "role": "DUAL_HBOND", "burial": 0.88},
+            {"resSeq": 96, "label": "Tyr96 H-Bond Anchor", "tip": (3.60, 3.48, 0.24), "role": "DUAL_HBOND", "burial": 0.92},
+            {"resSeq": 16, "label": "Lys16 P-Loop Donor", "tip": (-0.04, 5.66, -0.22), "role": "DONOR", "burial": 0.87},
+            {"resSeq": 62, "label": "Glu62 Switch-II Clamp", "tip": (-3.76, -3.54, -0.20), "role": "ACCEPTOR", "burial": 0.86},
+            {"resSeq": 61, "label": "Gln61 Catalytic Pocket", "tip": (0.06, -6.36, 0.08), "role": "HYDROPHOBIC", "burial": 0.85},
+            {"resSeq": 94, "label": "Met94 Cryptic Floor", "tip": (0.20, 0.22, -5.26), "role": "HYDROPHOBIC", "burial": 0.93},
+            {"resSeq": 9, "label": "Val9 Beta-1 Roof", "tip": (0.28, 0.18, 5.26), "role": "HYDROPHOBIC", "burial": 0.91},
+        ],
+        "clinicalMutations": [
+            {"code": "C12G", "resSeq": 12, "mutantAa": "G", "note": "Wild-type reversion eliminating covalent Cys12 handle"},
+            {"code": "C12D", "resSeq": 12, "mutantAa": "D", "note": "Converts G12C into non-covalent G12D resistance variant"},
+            {"code": "Y96D", "resSeq": 96, "mutantAa": "D", "note": "Clinical sotorasib/adagrasib Switch-II resistance mutation"},
+            {"code": "Q61H", "resSeq": 61, "mutantAa": "H", "note": "Impairs intrinsic GTP hydrolysis in Switch-II"},
+        ],
+    },
+}
+
+
+# ---------------------------------------------------------------------------
+# Curated Therapeutic Small-Molecule Ligands (3D heavy-atom scaffolds + ADMET)
+# ---------------------------------------------------------------------------
+
+LIGANDS_SPEC: dict[str, dict[str, Any]] = {
+    "osimertinib": {
+        "id": "osimertinib",
+        "name": "Osimertinib (AZD9291)",
+        "chemblId": "CHEMBL3353410",
+        "preferredTargetId": "egfr-kinase",
+        "formula": "C28H33N7O2",
+        "mechanism": "3rd-gen irreversible EGFR T790M/L858R kinase inhibitor",
+        "molecularWeight": 499.61,
+        "logP": 3.74,
+        "hBondDonors": 2,
+        "hBondAcceptors": 7,
+        "tpsa": 87.55,
+        "rotatableBonds": 10,
+        "aromaticRings": 4,
+        "structuralAlerts": 0,
+        "atoms": [
+            {"id": "L1", "element": "C", "x": 0.00, "y": 0.00, "z": 0.00, "role": "AROMATIC"},
+            {"id": "L2", "element": "C", "x": 1.22, "y": 0.68, "z": 0.12, "role": "AROMATIC"},
+            {"id": "L3", "element": "N", "x": 1.25, "y": 1.96, "z": 0.22, "role": "ACCEPTOR"},
+            {"id": "L4", "element": "C", "x": -0.02, "y": 2.10, "z": 0.05, "role": "AROMATIC"},
+            {"id": "L5", "element": "N", "x": -1.24, "y": 1.86, "z": 0.04, "role": "DONOR"},
+            {"id": "L6", "element": "C", "x": -1.22, "y": 0.56, "z": -0.08, "role": "AROMATIC"},
+            {"id": "L7", "element": "O", "x": 0.00, "y": 2.85, "z": -0.18, "role": "ACCEPTOR"},
+            {"id": "L8", "element": "N", "x": 1.48, "y": -0.58, "z": 0.20, "role": "HYDROPHOBIC"},
+            {"id": "L9", "element": "C", "x": 2.12, "y": -1.62, "z": 0.25, "role": "AROMATIC"},
+            {"id": "L10", "element": "O", "x": 1.74, "y": -2.66, "z": 0.28, "role": "ACCEPTOR"},
+            {"id": "L11", "element": "C", "x": -1.30, "y": -0.82, "z": -0.15, "role": "AROMATIC"},
+            {"id": "L12", "element": "N", "x": -1.46, "y": -1.96, "z": -0.20, "role": "DONOR"},
+            {"id": "L13", "element": "C", "x": 0.12, "y": -1.36, "z": -0.12, "role": "HYDROPHOBIC"},
+            {"id": "L14", "element": "C", "x": 0.20, "y": 0.18, "z": -1.48, "role": "HYDROPHOBIC"},
+            {"id": "L15", "element": "C", "x": 0.26, "y": 0.16, "z": 1.46, "role": "HYDROPHOBIC"},
+            {"id": "L16", "element": "C", "x": 0.05, "y": -2.60, "z": 0.06, "role": "HYDROPHOBIC"},
+        ],
+        "bonds": [
+            [0, 1, 2], [1, 2, 1], [2, 3, 2], [3, 4, 1], [4, 5, 2], [5, 0, 1],
+            [3, 6, 1], [1, 7, 1], [7, 8, 1], [8, 9, 2], [5, 10, 1], [10, 11, 1],
+            [0, 12, 1], [12, 15, 1], [0, 13, 1], [0, 14, 1],
+        ],
+    },
+    "nirmatrelvir": {
+        "id": "nirmatrelvir",
+        "name": "Nirmatrelvir (PF-07321332)",
+        "chemblId": "CHEMBL4802135",
+        "preferredTargetId": "sars-mpro",
+        "formula": "C23H32F3N5O4",
+        "mechanism": "Peptidomimetic nitrile covalent SARS-CoV-2 Mpro inhibitor",
+        "molecularWeight": 499.53,
+        "logP": 1.82,
+        "hBondDonors": 3,
+        "hBondAcceptors": 6,
+        "tpsa": 131.40,
+        "rotatableBonds": 7,
+        "aromaticRings": 0,
+        "structuralAlerts": 0,
+        "atoms": [
+            {"id": "N1", "element": "C", "x": 0.00, "y": 0.00, "z": 0.00, "role": "HYDROPHOBIC"},
+            {"id": "N2", "element": "C", "x": 1.25, "y": 0.65, "z": 0.15, "role": "HYDROPHOBIC"},
+            {"id": "N3", "element": "O", "x": 1.28, "y": 1.94, "z": 0.24, "role": "ACCEPTOR"},
+            {"id": "N4", "element": "C", "x": -0.04, "y": 2.08, "z": 0.06, "role": "HYDROPHOBIC"},
+            {"id": "N5", "element": "N", "x": -1.26, "y": 1.84, "z": 0.06, "role": "DONOR"},
+            {"id": "N6", "element": "C", "x": -1.20, "y": 0.50, "z": -0.04, "role": "HYDROPHOBIC"},
+            {"id": "N7", "element": "N", "x": -0.02, "y": 2.85, "z": -0.20, "role": "DONOR"},
+            {"id": "N8", "element": "C", "x": 1.46, "y": -0.62, "z": 0.18, "role": "HYDROPHOBIC"},
+            {"id": "N9", "element": "C", "x": 2.02, "y": -1.72, "z": 0.22, "role": "HYDROPHOBIC"},
+            {"id": "N10", "element": "N", "x": 1.78, "y": -2.68, "z": 0.26, "role": "ACCEPTOR"},
+            {"id": "N11", "element": "C", "x": -1.28, "y": -0.86, "z": -0.14, "role": "HYDROPHOBIC"},
+            {"id": "N12", "element": "N", "x": -1.44, "y": -1.98, "z": -0.20, "role": "DONOR"},
+            {"id": "N13", "element": "F", "x": 0.20, "y": 0.16, "z": -1.48, "role": "HYDROPHOBIC"},
+            {"id": "N14", "element": "F", "x": 0.30, "y": 0.18, "z": 1.44, "role": "HYDROPHOBIC"},
+            {"id": "N15", "element": "C", "x": 0.08, "y": -1.42, "z": 0.02, "role": "HYDROPHOBIC"},
+            {"id": "N16", "element": "F", "x": 0.05, "y": -2.56, "z": 0.08, "role": "HYDROPHOBIC"},
+        ],
+        "bonds": [
+            [0, 1, 1], [1, 2, 2], [1, 3, 1], [3, 4, 1], [4, 5, 1], [5, 0, 1],
+            [3, 6, 1], [1, 7, 1], [7, 8, 1], [8, 9, 3], [5, 10, 1], [10, 11, 1],
+            [0, 12, 1], [0, 13, 1], [0, 14, 1], [14, 15, 1],
+        ],
+    },
+    "sotorasib": {
+        "id": "sotorasib",
+        "name": "Sotorasib (AMG-510)",
+        "chemblId": "CHEMBL4594350",
+        "preferredTargetId": "kras-g12c",
+        "formula": "C30H30F2N6O3",
+        "mechanism": "Covalent KRAS G12C Switch-II allosteric pocket inhibitor",
+        "molecularWeight": 560.59,
+        "logP": 4.12,
+        "hBondDonors": 1,
+        "hBondAcceptors": 7,
+        "tpsa": 102.31,
+        "rotatableBonds": 5,
+        "aromaticRings": 4,
+        "structuralAlerts": 0,
+        "atoms": [
+            {"id": "S1", "element": "C", "x": 0.00, "y": 0.00, "z": 0.00, "role": "AROMATIC"},
+            {"id": "S2", "element": "C", "x": 1.24, "y": 0.70, "z": 0.14, "role": "AROMATIC"},
+            {"id": "S3", "element": "O", "x": 1.26, "y": 1.98, "z": 0.24, "role": "ACCEPTOR"},
+            {"id": "S4", "element": "C", "x": -0.02, "y": 2.12, "z": 0.04, "role": "AROMATIC"},
+            {"id": "S5", "element": "N", "x": -1.24, "y": 1.88, "z": 0.04, "role": "ACCEPTOR"},
+            {"id": "S6", "element": "C", "x": -1.22, "y": 0.56, "z": -0.08, "role": "AROMATIC"},
+            {"id": "S7", "element": "O", "x": -0.04, "y": 2.86, "z": -0.22, "role": "ACCEPTOR"},
+            {"id": "S8", "element": "C", "x": 1.48, "y": -0.60, "z": 0.22, "role": "AROMATIC"},
+            {"id": "S9", "element": "C", "x": 2.08, "y": -1.66, "z": 0.26, "role": "HYDROPHOBIC"},
+            {"id": "S10", "element": "O", "x": 1.74, "y": -2.66, "z": 0.28, "role": "ACCEPTOR"},
+            {"id": "S11", "element": "C", "x": -1.26, "y": -0.84, "z": -0.14, "role": "AROMATIC"},
+            {"id": "S12", "element": "N", "x": -1.46, "y": -1.96, "z": -0.20, "role": "DONOR"},
+            {"id": "S13", "element": "F", "x": 0.20, "y": 0.22, "z": -1.46, "role": "HYDROPHOBIC"},
+            {"id": "S14", "element": "F", "x": 0.28, "y": 0.18, "z": 1.46, "role": "HYDROPHOBIC"},
+            {"id": "S15", "element": "C", "x": 0.12, "y": -1.38, "z": -0.04, "role": "AROMATIC"},
+            {"id": "S16", "element": "C", "x": 0.06, "y": -2.62, "z": 0.08, "role": "HYDROPHOBIC"},
+        ],
+        "bonds": [
+            [0, 1, 2], [1, 2, 1], [1, 3, 2], [3, 4, 1], [4, 5, 2], [5, 0, 1],
+            [3, 6, 2], [1, 7, 1], [7, 8, 1], [8, 9, 2], [5, 10, 1], [10, 11, 1],
+            [0, 12, 1], [0, 13, 1], [0, 14, 1], [14, 15, 1],
+        ],
+    },
+    "orforglipron": {
+        "id": "orforglipron",
+        "name": "Orforglipron (LY3502970)",
+        "chemblId": "CHEMBL4650284",
+        "preferredTargetId": "glp1r-agonist",
+        "formula": "C48H48F2N10O5",
+        "mechanism": "Non-peptide oral bRo5 GLP-1R orthosteric small-molecule agonist",
+        "molecularWeight": 882.97,
+        "logP": 5.48,
+        "hBondDonors": 2,
+        "hBondAcceptors": 11,
+        "tpsa": 149.20,
+        "rotatableBonds": 11,
+        "aromaticRings": 5,
+        "structuralAlerts": 0,
+        "atoms": [
+            {"id": "O1", "element": "C", "x": 0.00, "y": 0.00, "z": 0.00, "role": "AROMATIC"},
+            {"id": "O2", "element": "C", "x": 1.24, "y": 0.68, "z": 0.12, "role": "AROMATIC"},
+            {"id": "O3", "element": "O", "x": 1.28, "y": 1.98, "z": 0.22, "role": "ACCEPTOR"},
+            {"id": "O4", "element": "C", "x": -0.02, "y": 2.12, "z": 0.04, "role": "AROMATIC"},
+            {"id": "O5", "element": "O", "x": -1.24, "y": 1.86, "z": 0.06, "role": "ACCEPTOR"},
+            {"id": "O6", "element": "C", "x": -1.22, "y": 0.56, "z": -0.06, "role": "AROMATIC"},
+            {"id": "O7", "element": "O", "x": -0.04, "y": 2.86, "z": -0.20, "role": "ACCEPTOR"},
+            {"id": "O8", "element": "C", "x": 1.48, "y": -0.58, "z": 0.18, "role": "AROMATIC"},
+            {"id": "O9", "element": "C", "x": 2.12, "y": -1.62, "z": 0.24, "role": "AROMATIC"},
+            {"id": "O10", "element": "N", "x": 1.76, "y": -2.68, "z": 0.28, "role": "ACCEPTOR"},
+            {"id": "O11", "element": "C", "x": -1.28, "y": -0.82, "z": -0.14, "role": "AROMATIC"},
+            {"id": "O12", "element": "N", "x": -1.46, "y": -1.96, "z": -0.20, "role": "DONOR"},
+            {"id": "O13", "element": "C", "x": 0.20, "y": 0.18, "z": -1.52, "role": "AROMATIC"},
+            {"id": "O14", "element": "C", "x": 0.28, "y": 0.16, "z": 1.50, "role": "AROMATIC"},
+            {"id": "O15", "element": "F", "x": 0.12, "y": -1.38, "z": -0.04, "role": "HYDROPHOBIC"},
+            {"id": "O16", "element": "C", "x": 0.04, "y": -2.64, "z": 0.06, "role": "HYDROPHOBIC"},
+        ],
+        "bonds": [
+            [0, 1, 2], [1, 2, 1], [1, 3, 2], [3, 4, 1], [4, 5, 2], [5, 0, 1],
+            [3, 6, 2], [1, 7, 1], [7, 8, 2], [8, 9, 1], [5, 10, 1], [10, 11, 1],
+            [0, 12, 1], [0, 13, 1], [0, 14, 1], [14, 15, 1],
+        ],
+    },
+    "gefitinib": {
+        "id": "gefitinib",
+        "name": "Gefitinib (ZD1839)",
+        "chemblId": "CHEMBL939",
+        "preferredTargetId": "egfr-kinase",
+        "formula": "C22H24ClFN4O3",
+        "mechanism": "1st-gen reversible ATP-competitive EGFR kinase inhibitor (Ro5 clean reference)",
+        "molecularWeight": 446.90,
+        "logP": 4.15,
+        "hBondDonors": 1,
+        "hBondAcceptors": 7,
+        "tpsa": 68.74,
+        "rotatableBonds": 8,
+        "aromaticRings": 3,
+        "structuralAlerts": 0,
+        "atoms": [
+            {"id": "G1", "element": "C", "x": 0.00, "y": 0.00, "z": 0.00, "role": "AROMATIC"},
+            {"id": "G2", "element": "C", "x": 1.20, "y": 0.66, "z": 0.10, "role": "AROMATIC"},
+            {"id": "G3", "element": "N", "x": 1.24, "y": 1.96, "z": 0.20, "role": "ACCEPTOR"},
+            {"id": "G4", "element": "C", "x": -0.02, "y": 2.08, "z": 0.06, "role": "AROMATIC"},
+            {"id": "G5", "element": "N", "x": -1.24, "y": 1.84, "z": 0.04, "role": "DONOR"},
+            {"id": "G6", "element": "C", "x": -1.20, "y": 0.54, "z": -0.08, "role": "AROMATIC"},
+            {"id": "G7", "element": "O", "x": 0.00, "y": 2.86, "z": -0.18, "role": "ACCEPTOR"},
+            {"id": "G8", "element": "C", "x": 1.44, "y": -0.60, "z": 0.18, "role": "AROMATIC"},
+            {"id": "G9", "element": "Cl", "x": 2.02, "y": -1.68, "z": 0.24, "role": "HYDROPHOBIC"},
+            {"id": "G10", "element": "C", "x": -1.28, "y": -0.84, "z": -0.14, "role": "AROMATIC"},
+            {"id": "G11", "element": "F", "x": -1.52, "y": -1.94, "z": -0.22, "role": "HYDROPHOBIC"},
+            {"id": "G12", "element": "C", "x": 0.18, "y": 0.20, "z": -1.46, "role": "HYDROPHOBIC"},
+            {"id": "G13", "element": "C", "x": 0.26, "y": 0.16, "z": 1.44, "role": "HYDROPHOBIC"},
+            {"id": "G14", "element": "C", "x": 0.08, "y": -2.52, "z": 0.06, "role": "HYDROPHOBIC"},
+        ],
+        "bonds": [
+            [0, 1, 2], [1, 2, 1], [2, 3, 2], [3, 4, 1], [4, 5, 2], [5, 0, 1],
+            [3, 6, 1], [1, 7, 1], [7, 8, 1], [5, 9, 1], [9, 10, 1],
+            [0, 11, 1], [0, 12, 1], [0, 13, 1],
+        ],
+    },
+}
+
+
+def list_targets() -> list[dict[str, Any]]:
+    return [
+        {
+            "id": spec["id"],
+            "name": spec["name"],
+            "pdbId": spec["pdbId"],
+            "uniprotId": spec["uniprotId"],
+            "therapeuticArea": spec["therapeuticArea"],
+            "defaultLigandId": spec["defaultLigandId"],
+            "description": spec["description"],
+            "residueCount": sum(len(seg["sequence"]) for seg in spec["segments"]),
+            "clinicalMutations": spec["clinicalMutations"],
+        }
+        for spec in TARGETS_SPEC.values()
+    ]
+
+
+def list_ligands() -> list[dict[str, Any]]:
+    return [
+        {
+            "id": lig["id"],
+            "name": lig["name"],
+            "chemblId": lig["chemblId"],
+            "preferredTargetId": lig["preferredTargetId"],
+            "formula": lig["formula"],
+            "mechanism": lig["mechanism"],
+            "molecularWeight": lig["molecularWeight"],
+            "logP": lig["logP"],
+            "hBondDonors": lig["hBondDonors"],
+            "hBondAcceptors": lig["hBondAcceptors"],
+            "tpsa": lig["tpsa"],
+            "rotatableBonds": lig["rotatableBonds"],
+            "aromaticRings": lig["aromaticRings"],
+            "structuralAlerts": lig["structuralAlerts"],
+            "heavyAtomCount": len(lig["atoms"]),
+        }
+        for lig in LIGANDS_SPEC.values()
+    ]
+
+
+def generate_protein_structure(target_id: str) -> dict[str, Any]:
+    """Generate parametric 3D protein C-alpha backbone with real alpha-helix
+    (phi=-57, psi=-47, 3.6 res/turn, 1.5 A rise), beta-sheet (phi=-139, psi=+135),
+    and flexible loop trajectories, plus AlphaFold-style pLDDT confidence scores.
+    """
+    if target_id not in TARGETS_SPEC:
+        raise ValueError(f"Unknown target_id: {target_id}")
+
+    spec = TARGETS_SPEC[target_id]
+    segments = spec["segments"]
+    anchor_by_res = {a["resSeq"]: a for a in spec["pocketAnchors"]}
+
+    structured_coords: dict[int, list[tuple[float, float, float]]] = {}
+    for seg_idx, seg in enumerate(segments):
+        ss = seg["ss"]
+        seq = seg["sequence"]
+        n = len(seq)
+        if ss == "HELIX":
+            origin = tuple(seg["origin"])
+            u, v, w = _local_frame(tuple(seg["axis"]))
+            pts: list[tuple[float, float, float]] = []
+            for k in range(n):
+                angle = math.radians(k * 100.0)  # 360 / 3.6 = 100 deg per residue
+                r = 2.30  # canonical alpha-helix C-alpha radius (A)
+                rise = k * 1.50  # canonical 1.5 A rise per residue
+                p = _v_add(
+                    _v_add(origin, _v_scale(w, rise)),
+                    _v_add(_v_scale(u, r * math.cos(angle)), _v_scale(v, r * math.sin(angle))),
+                )
+                pts.append(p)
+            structured_coords[seg_idx] = pts
+        elif ss == "SHEET":
+            origin = tuple(seg["origin"])
+            u, v, w = _local_frame(tuple(seg["axis"]))
+            pts = []
+            for k in range(n):
+                pleat = 0.90 if (k % 2 == 0) else -0.90
+                twist = 0.22 * math.sin(k * 0.65)
+                p = _v_add(
+                    _v_add(origin, _v_scale(w, k * 3.30)),
+                    _v_add(_v_scale(v, pleat), _v_scale(u, twist)),
+                )
+                pts.append(p)
+            structured_coords[seg_idx] = pts
+
+    residues: list[dict[str, Any]] = []
+    global_idx = 0
+
+    for seg_idx, seg in enumerate(segments):
+        ss: SecondaryStructure = seg["ss"]
+        seq: str = seg["sequence"]
+        n = len(seq)
+        start_res_seq: int = seg["startResSeq"]
+        plddt_base: float = seg["plddtBase"]
+
+        if ss in ("HELIX", "SHEET"):
+            coords = structured_coords[seg_idx]
+        else:
+            prev_pt = structured_coords[seg_idx - 1][-1] if (seg_idx - 1) in structured_coords else (-7.0, 7.0, 0.0)
+            next_pt = structured_coords[seg_idx + 1][0] if (seg_idx + 1) in structured_coords else (7.0, -7.0, 0.0)
+            apex = tuple(seg["loopApex"])
+            coords = []
+            for k in range(n):
+                t = (k + 1) / (n + 1)
+                one_m = 1.0 - t
+                px = one_m * one_m * prev_pt[0] + 2.0 * one_m * t * apex[0] + t * t * next_pt[0]
+                py = one_m * one_m * prev_pt[1] + 2.0 * one_m * t * apex[1] + t * t * next_pt[1]
+                pz = one_m * one_m * prev_pt[2] + 2.0 * one_m * t * apex[2] + t * t * next_pt[2]
+                coords.append((px, py, pz))
+
+        for k, aa in enumerate(seq):
+            res_seq = start_res_seq + k
+            props = AMINO_ACIDS[aa]
+            ca = coords[k]
+
+            if ss == "HELIX":
+                phi = -57.0 + 4.5 * math.sin((global_idx + 1) * 1.3)
+                psi = -47.0 + 4.2 * math.cos((global_idx + 1) * 1.1)
+                plddt = min(98.5, max(76.0, plddt_base - 1.4 * abs(k - (n - 1) / 2.0) / max(1.0, n / 2.0) + 1.2 * math.sin(global_idx * 0.9)))
+            elif ss == "SHEET":
+                phi = -139.0 + 7.0 * math.sin((global_idx + 2) * 1.15)
+                psi = 135.0 + 6.5 * math.cos((global_idx + 1) * 0.95)
+                plddt = min(96.0, max(72.0, plddt_base - 2.0 * abs(k - (n - 1) / 2.0) / max(1.0, n / 2.0) + 1.4 * math.cos(global_idx * 0.8)))
+            else:
+                mid_dist = abs(k - (n - 1) / 2.0) / max(1.0, n / 2.0)
+                if k == n // 2 and seg_idx >= 3:
+                    phi = 112.0 + 8.0 * math.sin(global_idx)
+                    psi = -62.0 + 6.0 * math.cos(global_idx)
+                    plddt = max(38.0, plddt_base - 11.0 + 2.0 * math.sin(global_idx))
+                elif k % 3 == 0:
+                    phi = 60.0 + 11.0 * math.sin(global_idx * 1.7)
+                    psi = 40.0 + 12.0 * math.cos(global_idx * 1.3)
+                    plddt = max(44.0, plddt_base - 5.0 * (1.0 - mid_dist) + 3.0 * math.sin(global_idx))
+                elif k % 3 == 1:
+                    phi = -72.0 + 9.0 * math.sin(global_idx * 1.4)
+                    psi = 144.0 + 10.0 * math.cos(global_idx * 1.2)
+                    plddt = max(48.0, plddt_base + 4.5 * mid_dist + 2.5 * math.cos(global_idx))
+                else:
+                    phi = -82.0 + 12.0 * math.sin(global_idx * 1.1)
+                    psi = 14.0 + 14.0 * math.cos(global_idx * 1.5)
+                    plddt = max(46.0, plddt_base + 2.0 * mid_dist)
+
+            phi = _r(normalize_angle(phi), 2)
+            psi = _r(normalize_angle(psi), 2)
+            plddt = _r(min(99.0, max(32.0, plddt)), 2)
+
+            rama = classify_ramachandran(phi, psi, aa)
+
+            anchor = anchor_by_res.get(res_seq)
+            if anchor is not None:
+                sc_pos = tuple(anchor["tip"])
+                is_pocket = True
+                pocket_label = anchor["label"]
+                role = anchor["role"]
+                burial = anchor["burial"]
+            else:
+                outward = _v_unit(ca)
+                sc_len = 1.45 + (props.volume / 227.8) * 1.35
+                sc_pos = _v_add(ca, _v_scale(outward, sc_len))
+                is_pocket = False
+                pocket_label = None
+                role = props.role
+                burial = _r(0.75 if ss in ("HELIX", "SHEET") and props.hydropathy > 0 else 0.38, 2)
+
+            residues.append(
+                {
+                    "index": global_idx,
+                    "resSeq": res_seq,
+                    "aa": aa,
+                    "code3": props.code3,
+                    "name": props.name,
+                    "segmentName": seg["name"],
+                    "secondaryStructure": ss,
+                    "x": _r(ca[0], 3),
+                    "y": _r(ca[1], 3),
+                    "z": _r(ca[2], 3),
+                    "sidechainX": _r(sc_pos[0], 3),
+                    "sidechainY": _r(sc_pos[1], 3),
+                    "sidechainZ": _r(sc_pos[2], 3),
+                    "phi": phi,
+                    "psi": psi,
+                    "plddt": plddt,
+                    "ramachandran": rama["classification"],
+                    "ramachandranZone": rama["zone"],
+                    "ramachandranEnergy": rama["energyKcalMol"],
+                    "isPocketAnchor": is_pocket,
+                    "pocketLabel": pocket_label,
+                    "interactionRole": role,
+                    "burial": burial,
+                }
+            )
+            global_idx += 1
+
+    total = len(residues)
+    favored_count = sum(1 for r in residues if r["ramachandran"] == "FAVORED")
+    allowed_count = sum(1 for r in residues if r["ramachandran"] == "ALLOWED")
+    outlier_count = sum(1 for r in residues if r["ramachandran"] == "OUTLIER")
+    mean_plddt = _r(sum(r["plddt"] for r in residues) / total, 2)
+
+    return {
+        "targetId": spec["id"],
+        "name": spec["name"],
+        "pdbId": spec["pdbId"],
+        "uniprotId": spec["uniprotId"],
+        "therapeuticArea": spec["therapeuticArea"],
+        "defaultLigandId": spec["defaultLigandId"],
+        "description": spec["description"],
+        "pocketCenter": {"x": 0.0, "y": 0.0, "z": 0.0},
+        "residueCount": total,
+        "meanPlddt": mean_plddt,
+        "ramachandranSummary": {
+            "favoredCount": favored_count,
+            "allowedCount": allowed_count,
+            "outlierCount": outlier_count,
+            "favoredPct": _r(100.0 * favored_count / total, 1),
+            "allowedPct": _r(100.0 * allowed_count / total, 1),
+            "outlierPct": _r(100.0 * outlier_count / total, 1),
+        },
+        "clinicalMutations": spec["clinicalMutations"],
+        "residues": residues,
+    }
+
+
+def _are_hbond_complementary(lig_role: str, prot_role: str) -> bool:
+    if lig_role not in ("DONOR", "ACCEPTOR", "DUAL_HBOND"):
+        return False
+    if prot_role not in ("DONOR", "ACCEPTOR", "DUAL_HBOND"):
+        return False
+    if lig_role == "DUAL_HBOND" or prot_role == "DUAL_HBOND":
+        return True
+    return lig_role != prot_role
+
+
+def _ph_ionization_factor(aa: str, ph: float) -> float:
+    """Henderson-Hasselbalch modulation of H-bond/electrostatic strength across pH 5..9."""
+    props = AMINO_ACIDS[aa]
+    if props.pka is None:
+        return max(0.84, 1.0 - 0.03 * abs(ph - 7.4))
+    if aa == "H":
+        return max(0.72, 1.0 - 0.08 * abs(ph - 7.1))
+    if aa in ("D", "E"):
+        frac = 1.0 / (1.0 + 10.0 ** (props.pka - ph))
+        return 0.65 + 0.35 * frac
+    if aa in ("K", "R"):
+        frac = 1.0 / (1.0 + 10.0 ** (ph - props.pka))
+        return 0.65 + 0.35 * frac
+    if aa in ("C", "Y"):
+        frac = 1.0 / (1.0 + 10.0 ** (ph - props.pka))
+        return 0.72 + 0.28 * frac
+    return 1.0
+
+
+def _transform_ligand_atoms(
+    ligand: dict[str, Any],
+    offset_x: float,
+    offset_y: float,
+    offset_z: float,
+    torsion_deg: float,
+) -> list[dict[str, Any]]:
+    rad_y = math.radians(torsion_deg)
+    rad_x = math.radians(torsion_deg * 0.25)
+    cos_y, sin_y = math.cos(rad_y), math.sin(rad_y)
+    cos_x, sin_x = math.cos(rad_x), math.sin(rad_x)
+
+    out: list[dict[str, Any]] = []
+    for atom in ligand["atoms"]:
+        ax, ay, az = atom["x"], atom["y"], atom["z"]
+        x1 = ax * cos_y + az * sin_y
+        y1 = ay
+        z1 = -ax * sin_y + az * cos_y
+        x2 = x1
+        y2 = y1 * cos_x - z1 * sin_x
+        z2 = y1 * sin_x + z1 * cos_x
+        out.append(
+            {
+                "id": atom["id"],
+                "element": atom["element"],
+                "role": atom["role"],
+                "x": _r(x2 + offset_x, 3),
+                "y": _r(y2 + offset_y, 3),
+                "z": _r(z2 + offset_z, 3),
+            }
+        )
+    return out
+
+
+def delta_g_to_kd_nm(delta_g_kcal: float, temperature_k: float = T_STD_K) -> tuple[float, float]:
+    """Exact thermodynamic conversion: Kd (nM) = exp(dG / (R*T)) * 1e9, pKd = -log10(Kd_M)."""
+    rt = R_KCAL_MOL_K * temperature_k
+    exponent = delta_g_kcal / rt
+    clamped = max(-42.0, min(18.0, exponent))
+    kd_m = math.exp(clamped)
+    kd_nm = kd_m * 1e9
+    pkd = -(delta_g_kcal / (rt * math.log(10.0)))
+    return (_r(kd_nm, 4), _r(pkd, 3))
+
+
+def evaluate_docking(
+    target_id: str,
+    ligand_id: str,
+    offset_x: float = 0.0,
+    offset_y: float = 0.0,
+    offset_z: float = 0.0,
+    torsion_deg: float = 0.0,
+    temperature_k: float = T_STD_K,
+    ph: float = 7.4,
+) -> dict[str, Any]:
+    """Vina-inspired molecular docking & thermodynamic affinity scorer."""
+    if target_id not in TARGETS_SPEC:
+        raise ValueError(f"Unknown target_id: {target_id}")
+    if ligand_id not in LIGANDS_SPEC:
+        raise ValueError(f"Unknown ligand_id: {ligand_id}")
+
+    structure = generate_protein_structure(target_id)
+    ligand = LIGANDS_SPEC[ligand_id]
+    atoms = _transform_ligand_atoms(ligand, offset_x, offset_y, offset_z, torsion_deg)
+
+    pocket_residues = [r for r in structure["residues"] if r["isPocketAnchor"]]
+    all_residues = structure["residues"]
+
+    vdw_energy = 0.0
+    hydrophobic_energy = 0.0
+    clash_penalty = 0.0
+    electrostatic_energy = 0.0
+    hbonds: list[dict[str, Any]] = []
+    clashes: list[dict[str, Any]] = []
+    min_atom_dist = 99.0
+    candidate_hbonds: list[dict[str, Any]] = []
+
+    for latom in atoms:
+        lpos = (latom["x"], latom["y"], latom["z"])
+        lrole = latom["role"]
+
+        # Backbone C-alpha steric clash check
+        for res in all_residues:
+            ca_pos = (res["x"], res["y"], res["z"])
+            d_ca = _v_dist(lpos, ca_pos)
+            if d_ca < min_atom_dist:
+                min_atom_dist = d_ca
+            if d_ca < CLASH_DIST_THRESHOLD:
+                overlap = CLASH_DIST_THRESHOLD - d_ca
+                pen = 5.2 * (overlap ** 2) + (9.0 * ((SEVERE_CLASH_THRESHOLD - d_ca) ** 2) if d_ca < SEVERE_CLASH_THRESHOLD else 0.0)
+                clash_penalty += pen
+                clashes.append(
+                    {
+                        "ligandAtomId": latom["id"],
+                        "residueSeq": res["resSeq"],
+                        "residueLabel": f"{res['code3']}{res['resSeq']} (CA)",
+                        "distance": _r(d_ca, 3),
+                        "penaltyKcalMol": _r(pen, 3),
+                        "ligandPos": {"x": latom["x"], "y": latom["y"], "z": latom["z"]},
+                        "proteinPos": {"x": res["x"], "y": res["y"], "z": res["z"]},
+                    }
+                )
+
+        # Pocket anchor non-bonded energy evaluation
+        for res in pocket_residues:
+            spos = (res["sidechainX"], res["sidechainY"], res["sidechainZ"])
+            d = _v_dist(lpos, spos)
+            if d < min_atom_dist:
+                min_atom_dist = d
+
+            # 1. Steric clash repulsive wall
+            if d < CLASH_DIST_THRESHOLD:
+                overlap = CLASH_DIST_THRESHOLD - d
+                pen = 5.8 * (overlap ** 2) + (11.0 * ((SEVERE_CLASH_THRESHOLD - d) ** 2) if d < SEVERE_CLASH_THRESHOLD else 0.0)
+                clash_penalty += pen
+                clashes.append(
+                    {
+                        "ligandAtomId": latom["id"],
+                        "residueSeq": res["resSeq"],
+                        "residueLabel": res["pocketLabel"] or f"{res['code3']}{res['resSeq']}",
+                        "distance": _r(d, 3),
+                        "penaltyKcalMol": _r(pen, 3),
+                        "ligandPos": {"x": latom["x"], "y": latom["y"], "z": latom["z"]},
+                        "proteinPos": {"x": res["sidechainX"], "y": res["sidechainY"], "z": res["sidechainZ"]},
+                    }
+                )
+
+            # 2. Lennard-Jones attractive van der Waals contact well
+            if 2.25 <= d <= 6.20:
+                vdw_energy += -0.075 * math.exp(-(((d - 3.65) / 0.90) ** 2))
+                vdw_energy += -0.018 * math.exp(-(((d - 4.80) / 1.15) ** 2))
+
+            # 3. Hydrophobic pocket burial
+            props = AMINO_ACIDS[res["aa"]]
+            if lrole in ("HYDROPHOBIC", "AROMATIC") and res["interactionRole"] in ("HYDROPHOBIC", "AROMATIC"):
+                if 2.80 <= d <= 5.10:
+                    hydro_wt = max(0.35, (props.hydropathy + 2.0) / 6.5)
+                    tent = max(0.0, 1.0 - abs(d - 3.85) / 1.25)
+                    hydrophobic_energy += -0.26 * hydro_wt * tent
+
+            # 4. Directional Hydrogen-Bond candidate (-2.2 kcal/mol optimal at 2.80 A)
+            if HBOND_MIN_DIST <= d <= HBOND_MAX_DIST and _are_hbond_complementary(lrole, res["interactionRole"]):
+                dist_factor = math.exp(-(((d - HBOND_OPT_DIST) / 0.48) ** 2))
+                ph_factor = _ph_ionization_factor(res["aa"], ph)
+                hb_e = HBOND_OPT_ENERGY * dist_factor * ph_factor
+                if hb_e <= -0.35:
+                    candidate_hbonds.append(
+                        {
+                            "ligandAtomId": latom["id"],
+                            "residueSeq": res["resSeq"],
+                            "residueLabel": res["pocketLabel"] or f"{res['code3']}{res['resSeq']}",
+                            "distance": _r(d, 3),
+                            "energyKcalMol": _r(hb_e, 3),
+                            "startPos": {"x": latom["x"], "y": latom["y"], "z": latom["z"]},
+                            "endPos": {"x": res["sidechainX"], "y": res["sidechainY"], "z": res["sidechainZ"]},
+                        }
+                    )
+
+            # 5. Electrostatic pH-sensitive polar complementarity
+            if 2.50 <= d <= 5.00 and props.charge != 0.0 and lrole in ("DONOR", "ACCEPTOR"):
+                ph_f = _ph_ionization_factor(res["aa"], ph)
+                if (props.charge > 0 and lrole == "ACCEPTOR") or (props.charge < 0 and lrole == "DONOR"):
+                    electrostatic_energy += -0.20 * ph_f * math.exp(-(((d - 3.20) / 1.0) ** 2))
+
+    # Greedy assignment: strongest non-overlapping H-bonds (1 per ligand polar atom & 1 per pocket anchor)
+    candidate_hbonds.sort(key=lambda h: h["energyKcalMol"])
+    used_lig: set[str] = set()
+    used_res: set[int] = set()
+    hbond_energy = 0.0
+    for hb in candidate_hbonds:
+        if hb["ligandAtomId"] in used_lig or hb["residueSeq"] in used_res:
+            continue
+        used_lig.add(hb["ligandAtomId"])
+        used_res.add(hb["residueSeq"])
+        hbonds.append(hb)
+        hbond_energy += hb["energyKcalMol"]
+
+    # Torsional entropy loss upon binding
+    torsional_penalty = 0.22 * ligand["rotatableBonds"] * (temperature_k / T_STD_K)
+
+    # Conformational scaffold mismatch penalty when cross-docking non-native ligand
+    chemotype_penalty = 0.0 if ligand["preferredTargetId"] == target_id else 1.25
+
+    delta_g = (
+        vdw_energy
+        + hbond_energy
+        + hydrophobic_energy
+        + electrostatic_energy
+        + clash_penalty
+        + torsional_penalty
+        + chemotype_penalty
+    )
+    delta_g = _r(delta_g, 3)
+
+    kd_nm, pkd = delta_g_to_kd_nm(delta_g, temperature_k)
+    le = _r(-delta_g / len(atoms), 3)
+
+    if len(clashes) > 0 or delta_g >= 0.0:
+        binding_state = "STERIC_CLASH"
+    elif kd_nm <= 100.0:
+        binding_state = "NANOMOLAR_LOCK"
+    elif kd_nm <= 1000.0:
+        binding_state = "SUBMICROMOLAR"
+    else:
+        binding_state = "WEAK_BINDER"
+
+    return {
+        "targetId": target_id,
+        "ligandId": ligand_id,
+        "ligandName": ligand["name"],
+        "pose": {
+            "offsetX": _r(offset_x, 3),
+            "offsetY": _r(offset_y, 3),
+            "offsetZ": _r(offset_z, 3),
+            "torsionDeg": _r(torsion_deg, 2),
+            "temperatureK": _r(temperature_k, 2),
+            "ph": _r(ph, 2),
+        },
+        "deltaGKcalMol": delta_g,
+        "kdNm": kd_nm,
+        "pKd": pkd,
+        "ligandEfficiency": le,
+        "bindingState": binding_state,
+        "minAtomDistance": _r(min_atom_dist, 3),
+        "energyBreakdown": {
+            "vdwKcalMol": _r(vdw_energy, 3),
+            "hbondKcalMol": _r(hbond_energy, 3),
+            "hydrophobicKcalMol": _r(hydrophobic_energy, 3),
+            "electrostaticKcalMol": _r(electrostatic_energy, 3),
+            "clashPenaltyKcalMol": _r(clash_penalty, 3),
+            "torsionalPenaltyKcalMol": _r(torsional_penalty, 3),
+            "chemotypePenaltyKcalMol": _r(chemotype_penalty, 3),
+        },
+        "hbondCount": len(hbonds),
+        "clashCount": len(clashes),
+        "hbonds": hbonds,
+        "clashes": clashes[:24],
+        "ligandAtoms": atoms,
+        "ligandBonds": ligand["bonds"],
+    }
+
+
+def scan_point_mutation(target_id: str, res_seq: int, mutant_aa: str) -> dict[str, Any]:
+    """Evaluate single-point mutation folding stability ddG_fold and binding resistance ddG_bind."""
+    if target_id not in TARGETS_SPEC:
+        raise ValueError(f"Unknown target_id: {target_id}")
+    mut_code = mutant_aa.upper().strip()
+    if mut_code not in AMINO_ACIDS:
+        raise ValueError(f"Unknown amino acid: {mutant_aa}")
+
+    structure = generate_protein_structure(target_id)
+    target_res = next((r for r in structure["residues"] if r["resSeq"] == res_seq), None)
+    if target_res is None:
+        raise ValueError(f"Residue {res_seq} not found in target {target_id}")
+
+    wt = AMINO_ACIDS[target_res["aa"]]
+    mut = AMINO_ACIDS[mut_code]
+    burial = float(target_res["burial"])
+    ss = target_res["secondaryStructure"]
+
+    if wt.code1 == mut.code1:
+        return {
+            "targetId": target_id,
+            "mutationCode": f"{wt.code1}{res_seq}{mut.code1}",
+            "resSeq": res_seq,
+            "wildTypeAa": wt.code1,
+            "wildTypeName": wt.name,
+            "mutantAa": mut.code1,
+            "mutantName": mut.name,
+            "secondaryStructure": ss,
+            "isPocketAnchor": target_res["isPocketAnchor"],
+            "deltaDeltaGFold": 0.0,
+            "deltaDeltaGBind": 0.0,
+            "foldChangeKd": 1.0,
+            "classification": "NEUTRAL",
+            "components": {
+                "hydrophobicCore": 0.0,
+                "stericVolume": 0.0,
+                "secondaryPropensity": 0.0,
+                "electrostaticStrain": 0.0,
+            },
+        }
+
+    hydro_term = 0.36 * burial * (wt.hydropathy - mut.hydropathy)
+    vol_diff = mut.volume - wt.volume
+    if vol_diff > 0:
+        volume_term = burial * 0.022 * vol_diff
+    else:
+        volume_term = burial * 0.014 * abs(vol_diff)
+
+    if ss == "HELIX":
+        ss_term = mut.helix_propensity - wt.helix_propensity
+    elif ss == "SHEET":
+        ss_term = mut.beta_propensity - wt.beta_propensity
+    else:
+        ss_term = 0.25 * (mut.helix_propensity - wt.helix_propensity)
+
+    charge_term = 0.92 * abs(mut.charge - wt.charge) * burial
+    ddg_fold = _r(hydro_term + volume_term + ss_term + charge_term, 3)
+
+    ddg_bind = 0.0
+    if target_res["isPocketAnchor"]:
+        if wt.hbond_capable and not mut.hbond_capable:
+            ddg_bind += 1.85
+        if vol_diff > 25.0:
+            ddg_bind += 0.032 * vol_diff
+        if abs(mut.charge - wt.charge) >= 0.9:
+            ddg_bind += 1.25
+        if wt.code1 == "C" and mut.code1 != "C":
+            ddg_bind += 1.40
+        ddg_bind = _r(ddg_bind, 3)
+
+    rt = R_KCAL_MOL_K * T_STD_K
+    fold_change_kd = _r(math.exp(min(12.0, ddg_bind / rt)), 2)
+
+    if ddg_fold < -0.5:
+        classification = "STABILIZING"
+    elif ddg_fold <= 0.5:
+        classification = "NEUTRAL"
+    elif ddg_fold <= 2.0:
+        classification = "MODERATELY_DESTABILIZING"
+    else:
+        classification = "HIGHLY_DESTABILIZING"
+
+    return {
+        "targetId": target_id,
+        "mutationCode": f"{wt.code1}{res_seq}{mut.code1}",
+        "resSeq": res_seq,
+        "wildTypeAa": wt.code1,
+        "wildTypeName": wt.name,
+        "mutantAa": mut.code1,
+        "mutantName": mut.name,
+        "secondaryStructure": ss,
+        "isPocketAnchor": target_res["isPocketAnchor"],
+        "deltaDeltaGFold": ddg_fold,
+        "deltaDeltaGBind": ddg_bind,
+        "foldChangeKd": fold_change_kd,
+        "classification": classification,
+        "components": {
+            "hydrophobicCore": _r(hydro_term, 3),
+            "stericVolume": _r(volume_term, 3),
+            "secondaryPropensity": _r(ss_term, 3),
+            "electrostaticStrain": _r(charge_term, 3),
+        },
+    }
+
+
+def _ads_desirability(x: float, opt: float, sigma_lo: float, sigma_hi: float) -> float:
+    sigma = sigma_lo if x < opt else sigma_hi
+    val = math.exp(-0.5 * (((x - opt) / sigma) ** 2))
+    return max(0.01, min(1.0, val))
+
+
+def evaluate_admet_lipinski(
+    molecular_weight: float,
+    log_p: float,
+    hbond_donors: int,
+    hbond_acceptors: int,
+    tpsa: float,
+    rotatable_bonds: int = 5,
+    aromatic_rings: int = 2,
+    structural_alerts: int = 0,
+    compound_name: str = "Custom Compound",
+) -> dict[str, Any]:
+    """Lipinski Rule-of-5, Veber Oral Bioavailability, Bickerton QED, and BBB ADMET scorer."""
+    rules = [
+        {
+            "id": "MW",
+            "label": "Molecular Weight <= 500 Da",
+            "value": _r(molecular_weight, 2),
+            "threshold": 500.0,
+            "unit": "Da",
+            "passed": molecular_weight <= 500.0,
+            "group": "LIPINSKI",
+        },
+        {
+            "id": "LOGP",
+            "label": "Wildman-Crippen LogP <= 5.0",
+            "value": _r(log_p, 2),
+            "threshold": 5.0,
+            "unit": "logP",
+            "passed": log_p <= 5.0,
+            "group": "LIPINSKI",
+        },
+        {
+            "id": "HBD",
+            "label": "H-Bond Donors <= 5",
+            "value": float(hbond_donors),
+            "threshold": 5.0,
+            "unit": "count",
+            "passed": hbond_donors <= 5,
+            "group": "LIPINSKI",
+        },
+        {
+            "id": "HBA",
+            "label": "H-Bond Acceptors <= 10",
+            "value": float(hbond_acceptors),
+            "threshold": 10.0,
+            "unit": "count",
+            "passed": hbond_acceptors <= 10,
+            "group": "LIPINSKI",
+        },
+        {
+            "id": "TPSA",
+            "label": "Topological Polar Surface Area <= 140 A^2",
+            "value": _r(tpsa, 2),
+            "threshold": 140.0,
+            "unit": "A^2",
+            "passed": tpsa <= 140.0,
+            "group": "VEBER",
+        },
+    ]
+
+    lipinski_violations = sum(1 for r in rules if r["group"] == "LIPINSKI" and not r["passed"])
+    lipinski_pass = lipinski_violations <= 1
+    veber_pass = (tpsa <= 140.0) and (rotatable_bonds <= 10)
+
+    d_mw = _ads_desirability(molecular_weight, 340.0, 140.0, 155.0)
+    d_logp = _ads_desirability(log_p, 2.6, 2.2, 1.9)
+    d_hba = _ads_desirability(float(hbond_acceptors), 4.0, 3.2, 4.2)
+    d_hbd = _ads_desirability(float(hbond_donors), 1.0, 1.5, 2.2)
+    d_tpsa = _ads_desirability(tpsa, 65.0, 48.0, 58.0)
+    d_rotb = _ads_desirability(float(rotatable_bonds), 4.0, 3.5, 4.5)
+    d_arom = _ads_desirability(float(aromatic_rings), 2.0, 1.8, 1.9)
+    d_alerts = max(0.05, math.exp(-0.75 * max(0, structural_alerts)))
+
+    weights = [0.66, 0.46, 0.05, 0.61, 0.06, 0.65, 0.48, 0.95]
+    desirabilities = [d_mw, d_logp, d_hba, d_hbd, d_tpsa, d_rotb, d_arom, d_alerts]
+    weighted_log_sum = sum(w * math.log(d) for w, d in zip(weights, desirabilities))
+    qed = _r(math.exp(weighted_log_sum / sum(weights)), 3)
+
+    log_bb = _r(0.152 * log_p - 0.0148 * tpsa + 0.139, 3)
+    if tpsa <= 90.0 and molecular_weight <= 460.0 and 0.5 <= log_p <= 5.0 and hbond_donors <= 3:
+        bbb_class = "CNS_PENETRANT"
+    elif log_bb >= -0.60 and tpsa <= 115.0:
+        bbb_class = "MODERATE_BBB"
+    else:
+        bbb_class = "PERIPHERAL_RESTRICTED"
+
+    if tpsa <= 131.6 and log_p <= 5.88 and lipinski_violations <= 1:
+        gi_absorption = "HIGH_GI_ABSORPTION"
+    elif lipinski_violations <= 2:
+        gi_absorption = "MODERATE_GI_ABSORPTION"
+    else:
+        gi_absorption = "LOW_GI_ABSORPTION"
+
+    bioavailability_score = 0.55 if lipinski_pass else 0.17
+
+    return {
+        "compoundName": compound_name,
+        "lipinskiViolations": lipinski_violations,
+        "lipinskiPass": lipinski_pass,
+        "zeroViolations": lipinski_violations == 0,
+        "veberPass": veber_pass,
+        "qedScore": qed,
+        "logBB": log_bb,
+        "bbbPermeability": bbb_class,
+        "giAbsorption": gi_absorption,
+        "bioavailabilityScore": bioavailability_score,
+        "descriptors": {
+            "molecularWeight": _r(molecular_weight, 2),
+            "logP": _r(log_p, 2),
+            "hBondDonors": hbond_donors,
+            "hBondAcceptors": hbond_acceptors,
+            "tpsa": _r(tpsa, 2),
+            "rotatableBonds": rotatable_bonds,
+            "aromaticRings": aromatic_rings,
+            "structuralAlerts": structural_alerts,
+        },
+        "rules": rules,
+    }
+
+
+def export_pdb(
+    target_id: str,
+    ligand_id: str,
+    offset_x: float = 0.0,
+    offset_y: float = 0.0,
+    offset_z: float = 0.0,
+    torsion_deg: float = 0.0,
+    temperature_k: float = T_STD_K,
+    ph: float = 7.4,
+) -> str:
+    """Export RCSB PDB-compliant ATOM & HETATM coordinates with AlphaFold pLDDT in B-factor column."""
+    structure = generate_protein_structure(target_id)
+    docking = evaluate_docking(
+        target_id=target_id,
+        ligand_id=ligand_id,
+        offset_x=offset_x,
+        offset_y=offset_y,
+        offset_z=offset_z,
+        torsion_deg=torsion_deg,
+        temperature_k=temperature_k,
+        ph=ph,
+    )
+
+    lines: list[str] = [
+        f"HEADER    STRUCTURAL BIOLOGY                      04-DEC-26   {structure['pdbId']:<4}",
+        f"TITLE     HELIX PROTEIN FORGE: {structure['name'].upper()[:50]}",
+        f"REMARK 250 MEAN PLDDT CONFIDENCE (B-FACTOR COL 61-66): {structure['meanPlddt']:.2f}",
+        f"REMARK 300 DOCKED LIGAND: {docking['ligandName']} | DG={docking['deltaGKcalMol']:.3f} KCAL/MOL | KD={docking['kdNm']:.3f} NM",
+    ]
+
+    serial = 1
+    for res in structure["residues"]:
+        lines.append(
+            f"ATOM  {serial:5d}  CA  {res['code3']:3s} A{res['resSeq']:4d}    "
+            f"{res['x']:8.3f}{res['y']:8.3f}{res['z']:8.3f}  1.00{res['plddt']:6.2f}           C  "
+        )
+        serial += 1
+        if res["aa"] != "G":
+            lines.append(
+                f"ATOM  {serial:5d}  CB  {res['code3']:3s} A{res['resSeq']:4d}    "
+                f"{res['sidechainX']:8.3f}{res['sidechainY']:8.3f}{res['sidechainZ']:8.3f}  1.00{res['plddt']:6.2f}           C  "
+            )
+            serial += 1
+
+    last_res = structure["residues"][-1]
+    lines.append(f"TER   {serial:5d}      {last_res['code3']:3s} A{last_res['resSeq']:4d}")
+    serial += 1
+
+    lig_start_serial = serial
+    for idx, atom in enumerate(docking["ligandAtoms"]):
+        el = atom["element"].upper()
+        atom_name = f"{el}{idx + 1}"[:4]
+        lines.append(
+            f"HETATM{serial:5d} {atom_name:<4s} LIG B 901    "
+            f"{atom['x']:8.3f}{atom['y']:8.3f}{atom['z']:8.3f}  1.00 95.00          {el:>2s}  "
+        )
+        serial += 1
+
+    for i, j, _order in docking["ligandBonds"]:
+        lines.append(f"CONECT{lig_start_serial + i:5d}{lig_start_serial + j:5d}")
+
+    lines.append("END")
+    return "\n".join(lines) + "\n"
+
+
+def scan_deep_mutational(target_id: str, res_seq: int) -> list[dict[str, Any]]:
+    """Run deep mutational scanning across all 20 canonical amino acids at a residue position."""
+    return [scan_point_mutation(target_id, res_seq, aa) for aa in AMINO_ACIDS]
+
+
+def export_mmcif(
+    target_id: str,
+    ligand_id: str,
+    offset_x: float = 0.0,
+    offset_y: float = 0.0,
+    offset_z: float = 0.0,
+    torsion_deg: float = 0.0,
+    temperature_k: float = T_STD_K,
+    ph: float = 7.4,
+) -> str:
+    """Export PDBx/mmCIF coordinate block with pLDDT mapped to B_iso_or_equiv."""
+    structure = generate_protein_structure(target_id)
+    docking = evaluate_docking(
+        target_id=target_id,
+        ligand_id=ligand_id,
+        offset_x=offset_x,
+        offset_y=offset_y,
+        offset_z=offset_z,
+        torsion_deg=torsion_deg,
+        temperature_k=temperature_k,
+        ph=ph,
+    )
+    lines: list[str] = [
+        f"data_{structure['pdbId']}_HELIX_FORGE",
+        "#",
+        f"_entry.id {structure['pdbId']}",
+        f"_struct.title '{structure['name']} docked with {docking['ligandName']}'",
+        f"_helix_forge.mean_plddt {structure['meanPlddt']:.2f}",
+        f"_helix_forge.delta_g_kcal_mol {docking['deltaGKcalMol']:.3f}",
+        f"_helix_forge.kd_nm {docking['kdNm']:.4f}",
+        "#",
+        "loop_",
+        "_atom_site.group_PDB",
+        "_atom_site.id",
+        "_atom_site.type_symbol",
+        "_atom_site.label_atom_id",
+        "_atom_site.label_comp_id",
+        "_atom_site.label_asym_id",
+        "_atom_site.label_seq_id",
+        "_atom_site.Cartn_x",
+        "_atom_site.Cartn_y",
+        "_atom_site.Cartn_z",
+        "_atom_site.occupancy",
+        "_atom_site.B_iso_or_equiv",
+    ]
+    serial = 1
+    for res in structure["residues"]:
+        lines.append(
+            f"ATOM {serial} C CA {res['code3']} A {res['resSeq']} "
+            f"{res['x']:.3f} {res['y']:.3f} {res['z']:.3f} 1.00 {res['plddt']:.2f}"
+        )
+        serial += 1
+    for idx, atom in enumerate(docking["ligandAtoms"]):
+        el = atom["element"].upper()
+        lines.append(
+            f"HETATM {serial} {el} {el}{idx + 1} LIG B 901 "
+            f"{atom['x']:.3f} {atom['y']:.3f} {atom['z']:.3f} 1.00 95.00"
+        )
+        serial += 1
+    lines.append("#")
+    return "\n".join(lines) + "\n"
+

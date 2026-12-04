@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+
+# Node / Vite
+node_modules/
+web/helix-studio/dist/
+*.log
+.DS_Store
+Thumbs.db
