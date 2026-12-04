@@ -22,6 +22,8 @@ SEVERE_CLASH_THRESHOLD: float = 2.00
 MD_UNBINDING_RMSD_A: float = 3.50
 MD_PHYSIO_TEMP_K: float = 300.0
 MD_DENAT_TEMP_K: float = 340.0
+AGGREGATION_KD_THRESHOLD: float = 1.60
+CANONICAL_AA_ORDER: str = "ARNDCQEGHILKMFPSTWYV"
 
 SecondaryStructure = Literal["HELIX", "SHEET", "LOOP"]
 RamachandranClass = Literal["FAVORED", "ALLOWED", "OUTLIER"]
@@ -1943,5 +1945,321 @@ def simulate_pkpd_dosing(
         "dosingStatus": dosing_status,
         "curve": curve,
     }
+
+
+# ---------------------------------------------------------------------------
+# 7. v3.0 Inverse-Folding (ProteinMPNN-Style) & Biologic Developability Engine
+# ---------------------------------------------------------------------------
+
+
+def compute_net_charge(sequence: str, ph: float = 7.4) -> float:
+    """Exact Henderson-Hasselbalch polypeptide net charge at specified pH (EMBOSS pKa set)."""
+    seq = sequence.strip().upper()
+    if not seq:
+        return 0.0
+    pos = 1.0 / (1.0 + 10.0 ** (ph - 8.6))
+    neg = 1.0 / (1.0 + 10.0 ** (3.6 - ph))
+    for aa in seq:
+        if aa == "K":
+            pos += 1.0 / (1.0 + 10.0 ** (ph - 10.8))
+        elif aa == "R":
+            pos += 1.0 / (1.0 + 10.0 ** (ph - 12.5))
+        elif aa == "H":
+            pos += 1.0 / (1.0 + 10.0 ** (ph - 6.0))
+        elif aa == "D":
+            neg += 1.0 / (1.0 + 10.0 ** (3.9 - ph))
+        elif aa == "E":
+            neg += 1.0 / (1.0 + 10.0 ** (4.1 - ph))
+        elif aa == "C":
+            neg += 1.0 / (1.0 + 10.0 ** (8.5 - ph))
+        elif aa == "Y":
+            neg += 1.0 / (1.0 + 10.0 ** (10.1 - ph))
+    return _r(pos - neg, 4)
+
+
+def compute_isoelectric_point(sequence: str) -> float:
+    """Exact polypeptide isoelectric point (pI) via 40-step Henderson-Hasselbalch bisection."""
+    seq = sequence.strip().upper()
+    if not seq:
+        return 7.0
+    lo = 0.0
+    hi = 14.0
+    for _ in range(40):
+        mid = 0.5 * (lo + hi)
+        if compute_net_charge(seq, mid) > 0.0:
+            lo = mid
+        else:
+            hi = mid
+    return _r(0.5 * (lo + hi), 3)
+
+
+def _kyte_doolittle_window7(sequence: str) -> list[float]:
+    n = len(sequence)
+    out: list[float] = []
+    for i in range(n):
+        start = max(0, i - 3)
+        end = min(n, i + 4)
+        vals = [AMINO_ACIDS[sequence[j]].hydropathy for j in range(start, end)]
+        out.append(_r(sum(vals) / len(vals), 3))
+    return out
+
+
+def _detect_aggregation_patches(
+    residues: list[dict[str, Any]],
+    sequence: str,
+    kd7: list[float],
+    threshold: float = AGGREGATION_KD_THRESHOLD,
+) -> list[dict[str, Any]]:
+    patches: list[dict[str, Any]] = []
+    n = len(sequence)
+    i = 0
+    while i < n:
+        if kd7[i] >= threshold:
+            start = i
+            peak = kd7[i]
+            while i < n and kd7[i] >= threshold:
+                if kd7[i] > peak:
+                    peak = kd7[i]
+                i += 1
+            end = i - 1
+            patches.append(
+                {
+                    "startIndex": start,
+                    "endIndex": end,
+                    "startResSeq": residues[start]["resSeq"],
+                    "endResSeq": residues[end]["resSeq"],
+                    "length": end - start + 1,
+                    "peakHydropathy": _r(peak, 3),
+                    "sequenceSlice": sequence[start : end + 1],
+                }
+            )
+        else:
+            i += 1
+    return patches
+
+
+def _site_deterministic_quantile(design_seed: int, idx: int, res_seq: int) -> float:
+    raw = (design_seed * 7919 + (idx + 1) * 104729 + res_seq * 65537) % 1000003
+    return raw / 1000003.0
+
+
+def evaluate_inverse_folding(
+    target_id: str = "egfr-kinase",
+    sampling_temperature: float = 0.25,
+    optimize_surface_solubility: bool = False,
+    preserve_pocket_anchors: bool = True,
+    design_seed: int = 42,
+) -> dict[str, Any]:
+    """ProteinMPNN-style backbone-conditioned inverse folding & biologic developability analyzer.
+
+    Computes Boltzmann amino-acid probabilities across sampling temperature T in [0.10, 1.00],
+    sequence recovery %, per-residue Shannon entropy (bits), 7-residue sliding-window
+    Kyte-Doolittle hydropathy & aggregation patch detection, exact Henderson-Hasselbalch
+    isoelectric point (pI) and net charge at pH 7.4, solubility risk grade, and FASTA export.
+    """
+    if target_id not in TARGETS_SPEC:
+        raise ValueError(f"Unknown target_id: {target_id}")
+    if not (0.10 <= sampling_temperature <= 1.00):
+        raise ValueError("sampling_temperature must be in [0.10, 1.00]")
+
+    structure = generate_protein_structure(target_id)
+    residues = structure["residues"]
+    wt_sequence = "".join(r["aa"] for r in residues)
+    wt_kd7 = _kyte_doolittle_window7(wt_sequence)
+    wt_patches = _detect_aggregation_patches(residues, wt_sequence, wt_kd7)
+
+    designed_chars: list[str] = []
+    per_residue: list[dict[str, Any]] = []
+    entropy_sum = 0.0
+    recovered_count = 0
+    mutated_count = 0
+
+    for idx, res in enumerate(residues):
+        wt_aa = res["aa"]
+        wt_props = AMINO_ACIDS[wt_aa]
+        burial = float(res["burial"])
+        ss = res["secondaryStructure"]
+        is_pocket = bool(res["isPocketAnchor"])
+        in_wt_agg_patch = wt_kd7[idx] >= AGGREGATION_KD_THRESHOLD
+
+        # Identify surface / patch hydrophobic positions eligible for solubility gatekeeper redesign
+        surface_patch_redesign = (
+            optimize_surface_solubility
+            and (not is_pocket)
+            and (
+                (in_wt_agg_patch and wt_props.hydropathy >= 1.5 and (idx % 2 == 0 or wt_kd7[idx] >= 1.85))
+                or (burial < 0.65 and wt_props.hydropathy >= 2.0)
+            )
+        )
+
+        logits: list[tuple[str, float, int]] = []
+        for aa_idx, aa in enumerate(CANONICAL_AA_ORDER):
+            cand = AMINO_ACIDS[aa]
+            if surface_patch_redesign:
+                native_bonus = 0.15 if aa == wt_aa else 0.0
+            else:
+                native_bonus = 1.35 if aa == wt_aa else 0.0
+                if is_pocket and preserve_pocket_anchors and aa == wt_aa:
+                    native_bonus += 2.40
+
+            if ss == "HELIX":
+                ss_score = -0.95 * cand.helix_propensity
+            elif ss == "SHEET":
+                ss_score = -0.95 * cand.beta_propensity
+            else:
+                ss_score = -0.20 * cand.helix_propensity + (0.35 if aa in ("G", "S", "N", "D", "P") else 0.0)
+
+            if surface_patch_redesign:
+                target_hydro = -3.4
+                hydro_score = -0.55 * abs(cand.hydropathy - target_hydro)
+                sol_bonus = 1.65 if aa in ("E", "K", "D", "Q") else (-1.80 if cand.hydropathy > 1.0 else 0.0)
+                vol_score = -0.004 * abs(cand.volume - wt_props.volume)
+            else:
+                target_hydro = wt_props.hydropathy * 0.70 + (1.2 if burial >= 0.72 else -0.6)
+                hydro_score = -0.24 * abs(cand.hydropathy - target_hydro)
+                sol_bonus = 0.0
+                vol_score = -0.011 * burial * abs(cand.volume - wt_props.volume)
+
+            logit = native_bonus + ss_score + hydro_score + vol_score + sol_bonus
+            logits.append((aa, logit, aa_idx))
+
+        max_logit = max(item[1] for item in logits)
+        exp_weights = [(aa, math.exp((lg - max_logit) / sampling_temperature), aa_idx) for aa, lg, aa_idx in logits]
+        z_sum = sum(w for _, w, _ in exp_weights)
+        probs = [(aa, w / z_sum, aa_idx) for aa, w, aa_idx in exp_weights]
+
+        # Shannon entropy in bits
+        h_bits = -sum(p * math.log2(max(p, 1e-12)) for _, p, _ in probs)
+        entropy_sum += h_bits
+
+        # Descending Boltzmann probability CDF sampling (guarantees monotonic recovery vs T)
+        probs_sorted = sorted(probs, key=lambda item: (-item[1], item[2]))
+        top_aa, top_prob, _ = probs_sorted[0]
+
+        if is_pocket and preserve_pocket_anchors:
+            chosen_aa = wt_aa
+            chosen_prob = next(p for aa, p, _ in probs if aa == wt_aa)
+        else:
+            q = _site_deterministic_quantile(design_seed, idx, res["resSeq"])
+            cum = 0.0
+            chosen_aa = top_aa
+            chosen_prob = top_prob
+            for aa, p, _ in probs_sorted:
+                cum += p
+                if q <= cum:
+                    chosen_aa = aa
+                    chosen_prob = p
+                    break
+
+        is_recovered = chosen_aa == wt_aa
+        if is_recovered:
+            recovered_count += 1
+        else:
+            mutated_count += 1
+        designed_chars.append(chosen_aa)
+
+        per_residue.append(
+            {
+                "index": idx,
+                "resSeq": res["resSeq"],
+                "wildTypeAa": wt_aa,
+                "designedAa": chosen_aa,
+                "mutated": not is_recovered,
+                "isPocketAnchor": is_pocket,
+                "secondaryStructure": ss,
+                "shannonEntropyBits": _r(h_bits, 3),
+                "chosenProbability": _r(chosen_prob, 4),
+                "wtHydropathy7": wt_kd7[idx],
+                "designedHydropathy7": 0.0,  # backfilled once full designed sequence is assembled
+                "inAggregationPatch": False,
+            }
+        )
+
+    designed_sequence = "".join(designed_chars)
+    designed_kd7 = _kyte_doolittle_window7(designed_sequence)
+    designed_patches = _detect_aggregation_patches(residues, designed_sequence, designed_kd7)
+
+    agg_res_count = 0
+    wt_agg_res_count = sum(1 for v in wt_kd7 if v >= AGGREGATION_KD_THRESHOLD)
+    for idx, entry in enumerate(per_residue):
+        val = designed_kd7[idx]
+        entry["designedHydropathy7"] = val
+        is_agg = val >= AGGREGATION_KD_THRESHOLD
+        entry["inAggregationPatch"] = is_agg
+        if is_agg:
+            agg_res_count += 1
+
+    n_res = len(residues)
+    recovery_pct = _r(100.0 * recovered_count / n_res, 1)
+    mean_entropy = _r(entropy_sum / n_res, 3)
+    perplexity = _r(2.0 ** mean_entropy, 3)
+
+    wt_gravy = _r(sum(AMINO_ACIDS[aa].hydropathy for aa in wt_sequence) / n_res, 3)
+    designed_gravy = _r(sum(AMINO_ACIDS[aa].hydropathy for aa in designed_sequence) / n_res, 3)
+
+    wt_pi = compute_isoelectric_point(wt_sequence)
+    designed_pi = compute_isoelectric_point(designed_sequence)
+    wt_charge_74 = compute_net_charge(wt_sequence, 7.4)
+    designed_charge_74 = compute_net_charge(designed_sequence, 7.4)
+
+    max_kd7 = max(designed_kd7) if designed_kd7 else 0.0
+    wt_max_kd7 = max(wt_kd7) if wt_kd7 else 0.0
+    pi_margin = abs(designed_pi - 7.4)
+
+    patch_penalty = agg_res_count * 4.5 + max(0.0, max_kd7 - AGGREGATION_KD_THRESHOLD) * 12.0
+    pi_penalty = 18.0 if pi_margin < 0.6 else (8.0 if pi_margin < 1.2 else 0.0)
+    gravy_penalty = max(0.0, designed_gravy + 0.15) * 18.0
+    developability_score = _r(max(5.0, min(100.0, 100.0 - patch_penalty - pi_penalty - gravy_penalty)), 1)
+
+    if agg_res_count == 0 and developability_score >= 78.0:
+        solubility_grade = "LOW_RISK_OPTIMAL"
+    elif developability_score >= 52.0:
+        solubility_grade = "MODERATE_RISK"
+    else:
+        solubility_grade = "HIGH_AGGREGATION_RISK"
+
+    pdb_id = structure["pdbId"]
+    mode_tag = "THERMOSTABLE_SOLUBLE" if optimize_surface_solubility else "BACKBONE_MPNN"
+    fasta_text = (
+        f">{pdb_id}_WT|{structure['targetId']}|len={n_res}|pI={wt_pi:.2f}|GRAVY={wt_gravy:.3f}|agg_res={wt_agg_res_count}\n"
+        f"{wt_sequence}\n"
+        f">{pdb_id}_{mode_tag}|T={sampling_temperature:.2f}|recovery={recovery_pct:.1f}%|pI={designed_pi:.2f}|GRAVY={designed_gravy:.3f}|agg_res={agg_res_count}\n"
+        f"{designed_sequence}\n"
+    )
+
+    return {
+        "targetId": target_id,
+        "pdbId": pdb_id,
+        "targetName": structure["name"],
+        "samplingTemperature": _r(sampling_temperature, 2),
+        "optimizeSurfaceSolubility": optimize_surface_solubility,
+        "preservePocketAnchors": preserve_pocket_anchors,
+        "designSeed": design_seed,
+        "residueCount": n_res,
+        "wildTypeSequence": wt_sequence,
+        "designedSequence": designed_sequence,
+        "sequenceRecoveryPct": recovery_pct,
+        "mutationCount": mutated_count,
+        "meanShannonEntropyBits": mean_entropy,
+        "perplexity": perplexity,
+        "aggregationThreshold": AGGREGATION_KD_THRESHOLD,
+        "wtGravyScore": wt_gravy,
+        "designedGravyScore": designed_gravy,
+        "wtIsoelectricPointPi": wt_pi,
+        "isoelectricPointPi": designed_pi,
+        "wtNetChargePh74": wt_charge_74,
+        "netChargePh74": designed_charge_74,
+        "wtMaxHydropathy7": _r(wt_max_kd7, 3),
+        "maxHydropathy7": _r(max_kd7, 3),
+        "wtAggregationResidueCount": wt_agg_res_count,
+        "aggregationResidueCount": agg_res_count,
+        "wtAggregationPatches": wt_patches,
+        "aggregationPatches": designed_patches,
+        "developabilityScore": developability_score,
+        "solubilityRiskGrade": solubility_grade,
+        "fastaText": fasta_text,
+        "residues": per_residue,
+    }
+
 
 

@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.protein_physics import (
+    AGGREGATION_KD_THRESHOLD,
     LIGANDS_SPEC,
     MD_DENAT_TEMP_K,
     MD_PHYSIO_TEMP_K,
@@ -17,9 +18,12 @@ from app.protein_physics import (
     T_STD_K,
     TARGETS_SPEC,
     classify_ramachandran,
+    compute_isoelectric_point,
+    compute_net_charge,
     delta_g_to_kd_nm,
     evaluate_admet_lipinski,
     evaluate_docking,
+    evaluate_inverse_folding,
     export_mmcif,
     export_pdb,
     generate_protein_structure,
@@ -324,7 +328,7 @@ def test_api_health_and_targets() -> None:
     assert r.status_code == 200
     body = r.json()
     assert body["status"] == "ok"
-    assert body["version"] == "2.0.0"
+    assert body["version"] == "3.0.0"
     assert body["targetsLoaded"] == 4
     assert body["ligandsLoaded"] == 5
 
@@ -699,3 +703,183 @@ def test_api_pkpd_simulate_endpoint_window_toxic_and_error() -> None:
         json={"target_id": "egfr-kinase", "ligand_id": "unknown-ligand"},
     )
     assert r_err.status_code == 400
+
+
+# ---------------------------------------------------------------------------
+# 10. v3.0 Inverse-Folding (ProteinMPNN-Style) & Biologic Developability Tests
+# ---------------------------------------------------------------------------
+
+
+def test_inverse_folding_temperature_monotonicity_entropy_and_recovery() -> None:
+    temps = [0.10, 0.25, 0.50, 0.75, 1.00]
+    for tid in TARGETS_SPEC:
+        runs = [evaluate_inverse_folding(tid, sampling_temperature=t) for t in temps]
+        entropies = [r["meanShannonEntropyBits"] for r in runs]
+        recoveries = [r["sequenceRecoveryPct"] for r in runs]
+        # Shannon entropy must strictly increase with sampling temperature T
+        for i in range(len(entropies) - 1):
+            assert entropies[i] < entropies[i + 1], f"{tid}: entropy not monotonic: {entropies}"
+        # Descending Boltzmann CDF guarantees non-increasing recovery as T rises
+        for i in range(len(recoveries) - 1):
+            assert recoveries[i] >= recoveries[i + 1], f"{tid}: recovery increased with T: {recoveries}"
+        assert recoveries[0] >= 90.0
+        assert recoveries[-1] < 65.0
+        assert entropies[-1] > 2.8
+
+
+def test_inverse_folding_pocket_anchors_preserved_when_enabled() -> None:
+    locked = evaluate_inverse_folding("egfr-kinase", sampling_temperature=1.00, preserve_pocket_anchors=True)
+    for res in locked["residues"]:
+        if res["isPocketAnchor"]:
+            assert res["designedAa"] == res["wildTypeAa"]
+            assert res["mutated"] is False
+
+    unlocked = evaluate_inverse_folding("egfr-kinase", sampling_temperature=1.00, preserve_pocket_anchors=False)
+    unlocked_mut_anchors = [r for r in unlocked["residues"] if r["isPocketAnchor"] and r["mutated"]]
+    assert len(unlocked_mut_anchors) >= 1
+
+
+def test_inverse_folding_thermostable_solubility_eliminates_aggregation_patches() -> None:
+    for tid in ("egfr-kinase", "glp1r-agonist", "kras-g12c"):
+        base = evaluate_inverse_folding(tid, sampling_temperature=0.25, optimize_surface_solubility=False)
+        opt = evaluate_inverse_folding(tid, sampling_temperature=0.15, optimize_surface_solubility=True)
+        assert base["wtAggregationResidueCount"] >= 2
+        assert opt["aggregationResidueCount"] == 0
+        assert opt["aggregationPatches"] == []
+        assert opt["maxHydropathy7"] < AGGREGATION_KD_THRESHOLD
+        assert opt["solubilityRiskGrade"] == "LOW_RISK_OPTIMAL"
+        assert opt["developabilityScore"] > base["developabilityScore"]
+        assert opt["sequenceRecoveryPct"] >= 85.0
+
+
+def test_kyte_doolittle_hydropathy_window7_exact_values_and_patch_detection() -> None:
+    res = evaluate_inverse_folding("kras-g12c", sampling_temperature=0.15, optimize_surface_solubility=False)
+    # First 6 residues of KRAS G12C are LVVVGA (hydropathies: 3.8, 4.2, 4.2, 4.2, -0.4, 1.8)
+    # Window at index 0 covers [0..3] => (3.8 + 4.2 + 4.2 + 4.2) / 4 = 4.100
+    assert math.isclose(res["residues"][0]["wtHydropathy7"], 4.100, abs_tol=1e-3)
+    assert res["wtAggregationResidueCount"] == 8
+    assert len(res["wtAggregationPatches"]) >= 1
+    assert res["wtAggregationPatches"][0]["startResSeq"] == 6
+    assert res["wtAggregationPatches"][0]["peakHydropathy"] >= 4.0
+
+
+def test_henderson_hasselbalch_net_charge_and_pi_acidic_basic_peptides() -> None:
+    pi_acidic = compute_isoelectric_point("DDDDDD")
+    pi_basic = compute_isoelectric_point("KKKKKK")
+    assert pi_acidic < 3.5
+    assert pi_basic > 10.5
+
+    # Exact zero net charge at pH == pI
+    assert abs(compute_net_charge("DDDDDD", pi_acidic)) < 1e-2
+    assert abs(compute_net_charge("KKKKKK", pi_basic)) < 1e-2
+
+    # At physiological pH 7.4: poly-Asp is strongly negative, poly-Lys is strongly positive
+    assert compute_net_charge("DDDDDD", 7.4) < -5.5
+    assert compute_net_charge("KKKKKK", 7.4) > 5.5
+
+
+def test_henderson_hasselbalch_net_charge_strictly_monotonic_in_ph() -> None:
+    struct = generate_protein_structure("egfr-kinase")
+    seq = "".join(r["aa"] for r in struct["residues"])
+    phs = [2.0, 4.5, 7.4, 9.5, 12.5]
+    charges = [compute_net_charge(seq, p) for p in phs]
+    for i in range(len(charges) - 1):
+        assert charges[i] > charges[i + 1]
+
+
+def test_inverse_folding_fasta_export_compliance() -> None:
+    res = evaluate_inverse_folding("glp1r-agonist", sampling_temperature=0.15, optimize_surface_solubility=True)
+    lines = res["fastaText"].strip().splitlines()
+    assert len(lines) == 4
+    assert lines[0].startswith(">6X18_WT|glp1r-agonist")
+    assert lines[1] == res["wildTypeSequence"]
+    assert lines[2].startswith(">6X18_THERMOSTABLE_SOLUBLE|T=0.15")
+    assert lines[3] == res["designedSequence"]
+    assert len(lines[1]) == len(lines[3]) == res["residueCount"]
+
+
+def test_inverse_folding_determinism_and_seed_variation() -> None:
+    a = evaluate_inverse_folding("egfr-kinase", sampling_temperature=0.80, design_seed=42)
+    b = evaluate_inverse_folding("egfr-kinase", sampling_temperature=0.80, design_seed=42)
+    c = evaluate_inverse_folding("egfr-kinase", sampling_temperature=0.80, design_seed=99)
+    assert a == b
+    assert a["designedSequence"] != c["designedSequence"]
+
+
+def test_inverse_folding_perplexity_equals_two_pow_entropy() -> None:
+    res = evaluate_inverse_folding("sars-mpro", sampling_temperature=0.55)
+    expected_perp = 2.0 ** res["meanShannonEntropyBits"]
+    assert math.isclose(res["perplexity"], expected_perp, rel_tol=1e-3)
+
+
+def test_inverse_folding_validation_errors() -> None:
+    with pytest.raises(ValueError, match="Unknown target_id"):
+        evaluate_inverse_folding("not-a-target")
+    with pytest.raises(ValueError, match="sampling_temperature"):
+        evaluate_inverse_folding("egfr-kinase", sampling_temperature=0.05)
+    with pytest.raises(ValueError, match="sampling_temperature"):
+        evaluate_inverse_folding("egfr-kinase", sampling_temperature=1.25)
+
+
+def test_inverse_folding_all_targets_residue_telemetry_integrity() -> None:
+    max_bits = math.log2(20)
+    for tid in TARGETS_SPEC:
+        res = evaluate_inverse_folding(tid, sampling_temperature=0.45)
+        assert len(res["residues"]) == res["residueCount"]
+        diff_cnt = sum(1 for a, b in zip(res["wildTypeSequence"], res["designedSequence"]) if a != b)
+        assert diff_cnt == res["mutationCount"]
+        for entry in res["residues"]:
+            assert 0.0 <= entry["shannonEntropyBits"] <= max_bits + 1e-3
+            assert 0.0 < entry["chosenProbability"] <= 1.0
+
+
+def test_api_design_inverse_fold_endpoint_default_and_optimized() -> None:
+    r_base = client.post(
+        "/api/v1/design/inverse-fold",
+        json={"target_id": "kras-g12c", "sampling_temperature": 0.25, "optimize_surface_solubility": False},
+    )
+    assert r_base.status_code == 200
+    d_base = r_base.json()
+    assert d_base["pdbId"] == "6OIM"
+    assert d_base["wtAggregationResidueCount"] == 8
+
+    r_opt = client.post(
+        "/api/v1/design/inverse-fold",
+        json={"target_id": "kras-g12c", "sampling_temperature": 0.15, "optimize_surface_solubility": True},
+    )
+    assert r_opt.status_code == 200
+    d_opt = r_opt.json()
+    assert d_opt["aggregationResidueCount"] == 0
+    assert d_opt["solubilityRiskGrade"] == "LOW_RISK_OPTIMAL"
+    assert ">6OIM_THERMOSTABLE_SOLUBLE" in d_opt["fastaText"]
+
+
+def test_api_design_inverse_fold_endpoint_high_temp_and_errors() -> None:
+    r_hi = client.post(
+        "/api/v1/design/inverse-fold",
+        json={"target_id": "egfr-kinase", "sampling_temperature": 0.95},
+    )
+    assert r_hi.status_code == 200
+    assert r_hi.json()["meanShannonEntropyBits"] > 2.8
+
+    r_bad_target = client.post(
+        "/api/v1/design/inverse-fold",
+        json={"target_id": "nonexistent", "sampling_temperature": 0.25},
+    )
+    assert r_bad_target.status_code == 400
+
+    r_bad_temp = client.post(
+        "/api/v1/design/inverse-fold",
+        json={"target_id": "egfr-kinase", "sampling_temperature": 2.5},
+    )
+    assert r_bad_temp.status_code == 422
+
+
+def test_api_openapi_schema_exposes_v3_inverse_fold_route() -> None:
+    r = client.get("/openapi.json")
+    assert r.status_code == 200
+    schema = r.json()
+    assert schema["info"]["version"] == "3.0.0"
+    assert "/api/v1/design/inverse-fold" in schema["paths"]
+    assert "/api/v1/md/trajectory" in schema["paths"]
+    assert "/api/v1/pkpd/simulate" in schema["paths"]

@@ -257,21 +257,21 @@ pre,
 /* Workbench Tabs */
 .workbench-tabs {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   border: 1px solid var(--hairline);
   background: var(--surface-card);
 }
 
 .tab-btn {
-  padding: 12px 13px;
+  padding: 11px 11px;
   border: none;
   border-right: 1px solid var(--hairline);
   background: transparent;
   color: var(--ink-secondary);
   font-family: var(--font-mono);
-  font-size: 0.72rem;
+  font-size: 0.69rem;
   font-weight: 600;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.03em;
   cursor: pointer;
   text-align: left;
   transition: background 0.14s ease, color 0.14s ease;
@@ -1267,6 +1267,180 @@ input[type="range"] {
   font-weight: 600;
 }
 
+/* Cambridge Structural Lab Suspense Skeleton Loader */
+@keyframes labSkeletonPulse {
+  0%,
+  100% {
+    opacity: 0.5;
+  }
+  50% {
+    opacity: 0.95;
+  }
+}
+
+.lab-skeleton {
+  background: var(--surface-card);
+  border: 1px solid var(--hairline);
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 360px;
+}
+
+.lab-skeleton-tall {
+  min-height: 552px;
+}
+
+.skeleton-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.skeleton-pulse-dot {
+  width: 8px;
+  height: 8px;
+  background: var(--cobalt);
+  animation: labSkeletonPulse 1.2s ease-in-out infinite;
+}
+
+.skeleton-bar {
+  height: 12px;
+  background: #e2e8f0;
+  animation: labSkeletonPulse 1.4s ease-in-out infinite;
+}
+
+.skeleton-bar.w-60 {
+  width: 60%;
+}
+
+.skeleton-bar.w-40 {
+  width: 40%;
+}
+
+.skeleton-bar.w-30 {
+  width: 30%;
+}
+
+.skeleton-block {
+  flex: 1;
+  min-height: 220px;
+  background: #f1f5f9;
+  border: 1px dashed #cbd5e1;
+  animation: labSkeletonPulse 1.5s ease-in-out infinite;
+}
+
+.skeleton-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+/* Tab 05: Inverse Folding & Biologic Developability */
+.if-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.if-top-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.18fr) minmax(0, 0.82fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.if-right-col {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.if-preset-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.if-toggles-row {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-top: 6px;
+  border-top: 1px solid #e2e8f0;
+}
+
+.seq-diff-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(34px, 1fr));
+  gap: 4px;
+}
+
+.seq-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 4px 2px;
+  border: 1px solid #e2e8f0;
+  background: var(--surface-canvas);
+  font-family: var(--font-mono);
+  cursor: pointer;
+  line-height: 1.25;
+}
+
+.seq-cell:hover {
+  border-color: var(--cobalt);
+}
+
+.seq-cell.seq-mut {
+  background: #ccfbf1;
+  border-color: #0d9488;
+}
+
+.seq-cell.seq-anchor {
+  border-bottom: 2.5px solid var(--cobalt);
+  background: #eff6ff;
+}
+
+.seq-cell.seq-agg {
+  background: #ffe4e6;
+  border-color: #e11d48;
+}
+
+.seq-pos {
+  font-size: 0.55rem;
+  color: var(--ink-muted);
+}
+
+.seq-wt {
+  font-size: 0.66rem;
+  color: var(--ink-secondary);
+}
+
+.seq-des {
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.patch-clear-box {
+  padding: 10px 12px;
+  background: #f0fdfa;
+  border: 1px solid #5eead4;
+  border-left: 3px solid var(--teal);
+  font-size: 0.78rem;
+  color: #115e59;
+  line-height: 1.45;
+}
+
+.fasta-pre {
+  max-height: 220px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
 /* Footer */
 .lab-footer {
   display: flex;
@@ -1291,7 +1465,8 @@ input[type="range"] {
   .docking-layout,
   .rama-tab-grid,
   .admet-grid,
-  .md-pkpd-grid {
+  .md-pkpd-grid,
+  .if-top-grid {
     grid-template-columns: 1fr;
   }
   .gates-row-4 {
@@ -1299,15 +1474,18 @@ input[type="range"] {
   }
 }
 
-@media (max-width: 1080px) and (min-width: 721px) {
+@media (max-width: 1180px) and (min-width: 721px) {
   .workbench-tabs {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
-  .tab-btn:nth-child(2n) {
+  .tab-btn {
+    border-bottom: 1px solid var(--hairline);
+  }
+  .tab-btn:nth-child(3n) {
     border-right: none;
   }
-  .tab-btn:nth-child(-n + 2) {
-    border-bottom: 1px solid var(--hairline);
+  .tab-btn:nth-child(n + 4) {
+    border-bottom: none;
   }
 }
 

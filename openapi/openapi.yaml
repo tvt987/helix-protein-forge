@@ -1,14 +1,15 @@
 openapi: 3.1.0
 info:
   title: Helix Protein Forge Biophysics Engine API
-  version: 2.0.0
-  summary: Computational structural biology, parametric protein folding pLDDT, molecular docking, mutation ddG stability scanning, ADMET scoring, 100 ns MD RMSD/MM-GBSA, and 1-compartment oral PK/PD dosing.
+  version: 3.0.0
+  summary: Computational structural biology, parametric protein folding pLDDT, molecular docking, mutation ddG stability scanning, ADMET scoring, 100 ns MD RMSD/MM-GBSA, 1-compartment oral PK/PD dosing, and ProteinMPNN inverse folding.
   description: >
     Deterministic REST API providing parametric 3D C-alpha protein folding for curated therapeutic drug targets,
     Ramachandran (phi, psi) steric validation, Vina-inspired molecular docking with exact Gibbs free energy Kd (nM) thermodynamics,
     single-point and deep mutational ddG scanning, Lipinski Rule-of-5 / Bickerton QED / BBB ADMET scoring,
     100 ns Molecular Dynamics RMSD & MM-GBSA thermal stability trajectories, 72-hour 1-compartment oral PK/PD pharmacokinetic simulations,
-    and RCSB PDB/mmCIF coordinate serialization.
+    ProteinMPNN-style backbone inverse folding with Kyte-Doolittle hydropathy & Henderson-Hasselbalch pI developability,
+    and RCSB PDB/mmCIF/FASTA serialization.
   contact:
     name: Truong Van Tinh
     url: https://github.com/tvt987/helix-protein-forge
@@ -37,7 +38,7 @@ paths:
                     example: helix-biophysics-engine
                   version:
                     type: string
-                    example: 2.0.0
+                    example: 3.0.0
                   targetsLoaded:
                     type: integer
                     example: 4
@@ -212,6 +213,25 @@ paths:
                 $ref: "#/components/schemas/PkpdSimulateResponse"
         "400":
           description: Invalid target, ligand, or pharmacokinetic parameters
+  /api/v1/design/inverse-fold:
+    post:
+      operationId: evaluateInverseFolding
+      summary: Run ProteinMPNN-style backbone inverse folding with Kyte-Doolittle 7-residue hydropathy, aggregation patch detection, and exact Henderson-Hasselbalch pI developability
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InverseFoldRequest"
+      responses:
+        "200":
+          description: Redesigned sequence, Shannon entropy, Kyte-Doolittle hydropathy curve, pI/charge, developability grade, and multi-FASTA export
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InverseFoldResponse"
+        "400":
+          description: Invalid target_id or sampling parameters
 components:
   schemas:
     DockingRequest:
@@ -543,6 +563,69 @@ components:
           type: string
           enum: [THERAPEUTIC_WINDOW_LOCK, PARTIAL_COVERAGE, SUBTHERAPEUTIC, TOXICITY_BREACH]
         curve:
+          type: array
+          items:
+            type: object
+    InverseFoldRequest:
+      type: object
+      properties:
+        target_id:
+          type: string
+          default: egfr-kinase
+        sampling_temperature:
+          type: number
+          minimum: 0.10
+          maximum: 1.00
+          default: 0.25
+        optimize_surface_solubility:
+          type: boolean
+          default: false
+        preserve_pocket_anchors:
+          type: boolean
+          default: true
+        design_seed:
+          type: integer
+          minimum: 0
+          maximum: 100000
+          default: 42
+    InverseFoldResponse:
+      type: object
+      required: [targetId, pdbId, wildTypeSequence, designedSequence, sequenceRecoveryPct, meanShannonEntropyBits, isoelectricPointPi, netChargePh74, aggregationResidueCount, developabilityScore, solubilityRiskGrade, fastaText, residues]
+      properties:
+        targetId:
+          type: string
+        pdbId:
+          type: string
+        wildTypeSequence:
+          type: string
+        designedSequence:
+          type: string
+        sequenceRecoveryPct:
+          type: number
+        meanShannonEntropyBits:
+          type: number
+        perplexity:
+          type: number
+        isoelectricPointPi:
+          type: number
+        netChargePh74:
+          type: number
+        maxHydropathy7:
+          type: number
+        aggregationResidueCount:
+          type: integer
+        developabilityScore:
+          type: number
+        solubilityRiskGrade:
+          type: string
+          enum: [LOW_RISK_OPTIMAL, MODERATE_RISK, HIGH_AGGREGATION_RISK]
+        fastaText:
+          type: string
+        aggregationPatches:
+          type: array
+          items:
+            type: object
+        residues:
           type: array
           items:
             type: object

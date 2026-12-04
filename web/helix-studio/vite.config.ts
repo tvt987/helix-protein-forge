@@ -8,9 +8,13 @@ export default defineConfig({
     chunkSizeWarningLimit: 600,
     rollupOptions: {
       output: {
-        manualChunks: {
-          three: ["three"],
-          react: ["react", "react-dom"],
+        manualChunks(id) {
+          if (id.includes("node_modules/three")) return "three";
+          if (id.includes("node_modules/react") || id.includes("node_modules/scheduler")) {
+            return "react";
+          }
+          if (id.includes("src/engines/proteinEngine")) return "biophysics-engine";
+          return undefined;
         },
       },
     },

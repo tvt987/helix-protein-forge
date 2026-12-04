@@ -17,6 +17,8 @@ export const SEVERE_CLASH_THRESHOLD = 2.0;
 export const MD_UNBINDING_RMSD_A = 3.5;
 export const MD_PHYSIO_TEMP_K = 300.0;
 export const MD_DENAT_TEMP_K = 340.0;
+export const AGGREGATION_KD_THRESHOLD = 1.6;
+export const CANONICAL_AA_ORDER = "ARNDCQEGHILKMFPSTWYV";
 
 export type SecondaryStructure = "HELIX" | "SHEET" | "LOOP";
 export type RamachandranClass = "FAVORED" | "ALLOWED" | "OUTLIER";
@@ -28,6 +30,7 @@ export type PkpdDosingStatus =
   | "PARTIAL_COVERAGE"
   | "SUBTHERAPEUTIC"
   | "TOXICITY_BREACH";
+export type SolubilityRiskGrade = "LOW_RISK_OPTIMAL" | "MODERATE_RISK" | "HIGH_AGGREGATION_RISK";
 export type MutationClass =
   | "STABILIZING"
   | "NEUTRAL"
@@ -409,6 +412,73 @@ export interface PkpdSimulateResult {
   toxicBreach: boolean;
   dosingStatus: PkpdDosingStatus;
   curve: PkpdCurvePoint[];
+}
+
+export interface InverseFoldParams {
+  targetId?: string;
+  samplingTemperature?: number;
+  optimizeSurfaceSolubility?: boolean;
+  preservePocketAnchors?: boolean;
+  designSeed?: number;
+}
+
+export interface AggregationPatch {
+  startIndex: number;
+  endIndex: number;
+  startResSeq: number;
+  endResSeq: number;
+  length: number;
+  peakHydropathy: number;
+  sequenceSlice: string;
+}
+
+export interface InverseFoldResidueTelemetry {
+  index: number;
+  resSeq: number;
+  wildTypeAa: string;
+  designedAa: string;
+  mutated: boolean;
+  isPocketAnchor: boolean;
+  secondaryStructure: SecondaryStructure;
+  shannonEntropyBits: number;
+  chosenProbability: number;
+  wtHydropathy7: number;
+  designedHydropathy7: number;
+  inAggregationPatch: boolean;
+}
+
+export interface InverseFoldResult {
+  targetId: string;
+  pdbId: string;
+  targetName: string;
+  samplingTemperature: number;
+  optimizeSurfaceSolubility: boolean;
+  preservePocketAnchors: boolean;
+  designSeed: number;
+  residueCount: number;
+  wildTypeSequence: string;
+  designedSequence: string;
+  sequenceRecoveryPct: number;
+  mutationCount: number;
+  meanShannonEntropyBits: number;
+  perplexity: number;
+  aggregationThreshold: number;
+  wtGravyScore: number;
+  designedGravyScore: number;
+  wtIsoelectricPointPi: number;
+  isoelectricPointPi: number;
+  wtNetChargePh74: number;
+  netChargePh74: number;
+  wtMaxHydropathy7: number;
+  maxHydropathy7: number;
+  wtAggregationResidueCount: number;
+  aggregationResidueCount: number;
+  wtAggregationPatches: AggregationPatch[];
+  aggregationPatches: AggregationPatch[];
+  developabilityScore: number;
+  solubilityRiskGrade: SolubilityRiskGrade;
+  fastaText: string;
+  residues: InverseFoldResidueTelemetry[];
 }
 
 export const AMINO_ACIDS: Record<string, AminoAcidProps> = {
@@ -2338,5 +2408,340 @@ export function simulatePkpdDosing(params: PkpdSimulateParams = {}): PkpdSimulat
     toxicBreach,
     dosingStatus,
     curve,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// v3.0 Inverse-Folding (ProteinMPNN-Style) & Biologic Developability Engine
+// ---------------------------------------------------------------------------
+
+export function computeNetCharge(sequence: string, ph = 7.4): number {
+  const seq = sequence.trim().toUpperCase();
+  if (!seq) return 0.0;
+  let pos = 1.0 / (1.0 + 10.0 ** (ph - 8.6));
+  let neg = 1.0 / (1.0 + 10.0 ** (3.6 - ph));
+  for (let i = 0; i < seq.length; i++) {
+    const aa = seq[i];
+    if (aa === "K") pos += 1.0 / (1.0 + 10.0 ** (ph - 10.8));
+    else if (aa === "R") pos += 1.0 / (1.0 + 10.0 ** (ph - 12.5));
+    else if (aa === "H") pos += 1.0 / (1.0 + 10.0 ** (ph - 6.0));
+    else if (aa === "D") neg += 1.0 / (1.0 + 10.0 ** (3.9 - ph));
+    else if (aa === "E") neg += 1.0 / (1.0 + 10.0 ** (4.1 - ph));
+    else if (aa === "C") neg += 1.0 / (1.0 + 10.0 ** (8.5 - ph));
+    else if (aa === "Y") neg += 1.0 / (1.0 + 10.0 ** (10.1 - ph));
+  }
+  return r(pos - neg, 4);
+}
+
+export function computeIsoelectricPoint(sequence: string): number {
+  const seq = sequence.trim().toUpperCase();
+  if (!seq) return 7.0;
+  let lo = 0.0;
+  let hi = 14.0;
+  for (let step = 0; step < 40; step++) {
+    const mid = 0.5 * (lo + hi);
+    if (computeNetCharge(seq, mid) > 0.0) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  return r(0.5 * (lo + hi), 3);
+}
+
+function kyteDoolittleWindow7(sequence: string): number[] {
+  const n = sequence.length;
+  const out: number[] = [];
+  for (let i = 0; i < n; i++) {
+    const start = Math.max(0, i - 3);
+    const end = Math.min(n, i + 4);
+    let sum = 0;
+    for (let j = start; j < end; j++) {
+      sum += AMINO_ACIDS[sequence[j]].hydropathy;
+    }
+    out.push(r(sum / (end - start), 3));
+  }
+  return out;
+}
+
+function detectAggregationPatches(
+  residues: ResidueNode[],
+  sequence: string,
+  kd7: number[],
+  threshold = AGGREGATION_KD_THRESHOLD,
+): AggregationPatch[] {
+  const patches: AggregationPatch[] = [];
+  const n = sequence.length;
+  let i = 0;
+  while (i < n) {
+    if (kd7[i] >= threshold) {
+      const start = i;
+      let peak = kd7[i];
+      while (i < n && kd7[i] >= threshold) {
+        if (kd7[i] > peak) peak = kd7[i];
+        i++;
+      }
+      const end = i - 1;
+      patches.push({
+        startIndex: start,
+        endIndex: end,
+        startResSeq: residues[start].resSeq,
+        endResSeq: residues[end].resSeq,
+        length: end - start + 1,
+        peakHydropathy: r(peak, 3),
+        sequenceSlice: sequence.slice(start, end + 1),
+      });
+    } else {
+      i++;
+    }
+  }
+  return patches;
+}
+
+function siteDeterministicQuantile(designSeed: number, idx: number, resSeq: number): number {
+  const raw = (designSeed * 7919 + (idx + 1) * 104729 + resSeq * 65537) % 1000003;
+  return raw / 1000003.0;
+}
+
+export function evaluateInverseFolding(params: InverseFoldParams = {}): InverseFoldResult {
+  const {
+    targetId = "egfr-kinase",
+    samplingTemperature = 0.25,
+    optimizeSurfaceSolubility = false,
+    preservePocketAnchors = true,
+    designSeed = 42,
+  } = params;
+
+  if (!TARGETS_SPEC[targetId]) {
+    throw new Error(`Unknown target_id: ${targetId}`);
+  }
+  if (!(samplingTemperature >= 0.1 && samplingTemperature <= 1.0)) {
+    throw new Error("sampling_temperature must be in [0.10, 1.00]");
+  }
+
+  const structure = generateProteinStructure(targetId);
+  const residues = structure.residues;
+  const wtSequence = residues.map((res) => res.aa).join("");
+  const wtKd7 = kyteDoolittleWindow7(wtSequence);
+  const wtPatches = detectAggregationPatches(residues, wtSequence, wtKd7);
+
+  const designedChars: string[] = [];
+  const perResidue: InverseFoldResidueTelemetry[] = [];
+  let entropySum = 0.0;
+  let recoveredCount = 0;
+  let mutatedCount = 0;
+
+  const loopTurnBonusSet = new Set(["G", "S", "N", "D", "P"]);
+  const solubleGatekeeperSet = new Set(["E", "K", "D", "Q"]);
+
+  for (let idx = 0; idx < residues.length; idx++) {
+    const res = residues[idx];
+    const wtAa = res.aa;
+    const wtProps = AMINO_ACIDS[wtAa];
+    const burial = res.burial;
+    const ss = res.secondaryStructure;
+    const isPocket = res.isPocketAnchor;
+    const inWtAggPatch = wtKd7[idx] >= AGGREGATION_KD_THRESHOLD;
+
+    const surfacePatchRedesign =
+      optimizeSurfaceSolubility &&
+      !isPocket &&
+      ((inWtAggPatch && wtProps.hydropathy >= 1.5 && (idx % 2 === 0 || wtKd7[idx] >= 1.85)) ||
+        (burial < 0.65 && wtProps.hydropathy >= 2.0));
+
+    const logits: { aa: string; logit: number; aaIdx: number }[] = [];
+    for (let aaIdx = 0; aaIdx < CANONICAL_AA_ORDER.length; aaIdx++) {
+      const aa = CANONICAL_AA_ORDER[aaIdx];
+      const cand = AMINO_ACIDS[aa];
+      let nativeBonus = 0.0;
+      if (surfacePatchRedesign) {
+        nativeBonus = aa === wtAa ? 0.15 : 0.0;
+      } else {
+        nativeBonus = aa === wtAa ? 1.35 : 0.0;
+        if (isPocket && preservePocketAnchors && aa === wtAa) {
+          nativeBonus += 2.4;
+        }
+      }
+
+      let ssScore: number;
+      if (ss === "HELIX") {
+        ssScore = -0.95 * cand.helixPropensity;
+      } else if (ss === "SHEET") {
+        ssScore = -0.95 * cand.betaPropensity;
+      } else {
+        ssScore = -0.2 * cand.helixPropensity + (loopTurnBonusSet.has(aa) ? 0.35 : 0.0);
+      }
+
+      let hydroScore: number;
+      let solBonus: number;
+      let volScore: number;
+      if (surfacePatchRedesign) {
+        hydroScore = -0.55 * Math.abs(cand.hydropathy - -3.4);
+        solBonus = solubleGatekeeperSet.has(aa) ? 1.65 : cand.hydropathy > 1.0 ? -1.8 : 0.0;
+        volScore = -0.004 * Math.abs(cand.volume - wtProps.volume);
+      } else {
+        const targetHydro = wtProps.hydropathy * 0.7 + (burial >= 0.72 ? 1.2 : -0.6);
+        hydroScore = -0.24 * Math.abs(cand.hydropathy - targetHydro);
+        solBonus = 0.0;
+        volScore = -0.011 * burial * Math.abs(cand.volume - wtProps.volume);
+      }
+
+      logits.push({
+        aa,
+        logit: nativeBonus + ssScore + hydroScore + volScore + solBonus,
+        aaIdx,
+      });
+    }
+
+    const maxLogit = Math.max(...logits.map((item) => item.logit));
+    const expWeights = logits.map((item) => ({
+      aa: item.aa,
+      w: Math.exp((item.logit - maxLogit) / samplingTemperature),
+      aaIdx: item.aaIdx,
+    }));
+    const zSum = expWeights.reduce((acc, item) => acc + item.w, 0);
+    const probs = expWeights.map((item) => ({
+      aa: item.aa,
+      p: item.w / zSum,
+      aaIdx: item.aaIdx,
+    }));
+
+    const hBits = -probs.reduce((acc, item) => acc + item.p * Math.log2(Math.max(item.p, 1e-12)), 0);
+    entropySum += hBits;
+
+    const probsSorted = [...probs].sort((a, b) => (b.p !== a.p ? b.p - a.p : a.aaIdx - b.aaIdx));
+    let chosenAa = probsSorted[0].aa;
+    let chosenProb = probsSorted[0].p;
+
+    if (isPocket && preservePocketAnchors) {
+      chosenAa = wtAa;
+      chosenProb = probs.find((item) => item.aa === wtAa)?.p ?? probsSorted[0].p;
+    } else {
+      const q = siteDeterministicQuantile(designSeed, idx, res.resSeq);
+      let cum = 0.0;
+      for (const item of probsSorted) {
+        cum += item.p;
+        if (q <= cum) {
+          chosenAa = item.aa;
+          chosenProb = item.p;
+          break;
+        }
+      }
+    }
+
+    const isRecovered = chosenAa === wtAa;
+    if (isRecovered) recoveredCount++;
+    else mutatedCount++;
+    designedChars.push(chosenAa);
+
+    perResidue.push({
+      index: idx,
+      resSeq: res.resSeq,
+      wildTypeAa: wtAa,
+      designedAa: chosenAa,
+      mutated: !isRecovered,
+      isPocketAnchor: isPocket,
+      secondaryStructure: ss,
+      shannonEntropyBits: r(hBits, 3),
+      chosenProbability: r(chosenProb, 4),
+      wtHydropathy7: wtKd7[idx],
+      designedHydropathy7: 0.0,
+      inAggregationPatch: false,
+    });
+  }
+
+  const designedSequence = designedChars.join("");
+  const designedKd7 = kyteDoolittleWindow7(designedSequence);
+  const designedPatches = detectAggregationPatches(residues, designedSequence, designedKd7);
+
+  let aggResCount = 0;
+  const wtAggResCount = wtKd7.filter((v) => v >= AGGREGATION_KD_THRESHOLD).length;
+  for (let idx = 0; idx < perResidue.length; idx++) {
+    const val = designedKd7[idx];
+    perResidue[idx].designedHydropathy7 = val;
+    const isAgg = val >= AGGREGATION_KD_THRESHOLD;
+    perResidue[idx].inAggregationPatch = isAgg;
+    if (isAgg) aggResCount++;
+  }
+
+  const nRes = residues.length;
+  const sequenceRecoveryPct = r((100.0 * recoveredCount) / nRes, 1);
+  const meanShannonEntropyBits = r(entropySum / nRes, 3);
+  const perplexity = r(2.0 ** meanShannonEntropyBits, 3);
+
+  const wtGravyScore = r(
+    wtSequence.split("").reduce((acc, aa) => acc + AMINO_ACIDS[aa].hydropathy, 0) / nRes,
+    3,
+  );
+  const designedGravyScore = r(
+    designedSequence.split("").reduce((acc, aa) => acc + AMINO_ACIDS[aa].hydropathy, 0) / nRes,
+    3,
+  );
+
+  const wtIsoelectricPointPi = computeIsoelectricPoint(wtSequence);
+  const isoelectricPointPi = computeIsoelectricPoint(designedSequence);
+  const wtNetChargePh74 = computeNetCharge(wtSequence, 7.4);
+  const netChargePh74 = computeNetCharge(designedSequence, 7.4);
+
+  const maxHydropathy7 = designedKd7.length ? r(Math.max(...designedKd7), 3) : 0.0;
+  const wtMaxHydropathy7 = wtKd7.length ? r(Math.max(...wtKd7), 3) : 0.0;
+  const piMargin = Math.abs(isoelectricPointPi - 7.4);
+
+  const patchPenalty =
+    aggResCount * 4.5 + Math.max(0.0, maxHydropathy7 - AGGREGATION_KD_THRESHOLD) * 12.0;
+  const piPenalty = piMargin < 0.6 ? 18.0 : piMargin < 1.2 ? 8.0 : 0.0;
+  const gravyPenalty = Math.max(0.0, designedGravyScore + 0.15) * 18.0;
+  const developabilityScore = r(
+    Math.max(5.0, Math.min(100.0, 100.0 - patchPenalty - piPenalty - gravyPenalty)),
+    1,
+  );
+
+  const solubilityRiskGrade: SolubilityRiskGrade =
+    aggResCount === 0 && developabilityScore >= 78.0
+      ? "LOW_RISK_OPTIMAL"
+      : developabilityScore >= 52.0
+        ? "MODERATE_RISK"
+        : "HIGH_AGGREGATION_RISK";
+
+  const pdbId = structure.pdbId;
+  const modeTag = optimizeSurfaceSolubility ? "THERMOSTABLE_SOLUBLE" : "BACKBONE_MPNN";
+  const fastaText =
+    `>${pdbId}_WT|${structure.targetId}|len=${nRes}|pI=${wtIsoelectricPointPi.toFixed(2)}|GRAVY=${wtGravyScore.toFixed(3)}|agg_res=${wtAggResCount}\n` +
+    `${wtSequence}\n` +
+    `>${pdbId}_${modeTag}|T=${samplingTemperature.toFixed(2)}|recovery=${sequenceRecoveryPct.toFixed(1)}%|pI=${isoelectricPointPi.toFixed(2)}|GRAVY=${designedGravyScore.toFixed(3)}|agg_res=${aggResCount}\n` +
+    `${designedSequence}\n`;
+
+  return {
+    targetId,
+    pdbId,
+    targetName: structure.name,
+    samplingTemperature: r(samplingTemperature, 2),
+    optimizeSurfaceSolubility,
+    preservePocketAnchors,
+    designSeed,
+    residueCount: nRes,
+    wildTypeSequence: wtSequence,
+    designedSequence,
+    sequenceRecoveryPct,
+    mutationCount: mutatedCount,
+    meanShannonEntropyBits,
+    perplexity,
+    aggregationThreshold: AGGREGATION_KD_THRESHOLD,
+    wtGravyScore,
+    designedGravyScore,
+    wtIsoelectricPointPi,
+    isoelectricPointPi,
+    wtNetChargePh74,
+    netChargePh74,
+    wtMaxHydropathy7,
+    maxHydropathy7,
+    wtAggregationResidueCount: wtAggResCount,
+    aggregationResidueCount: aggResCount,
+    wtAggregationPatches: wtPatches,
+    aggregationPatches: designedPatches,
+    developabilityScore,
+    solubilityRiskGrade,
+    fastaText,
+    residues: perResidue,
   };
 }

@@ -16,6 +16,7 @@ from app.protein_physics import (
     T_STD_K,
     evaluate_admet_lipinski,
     evaluate_docking,
+    evaluate_inverse_folding,
     export_mmcif,
     export_pdb,
     generate_protein_structure,
@@ -29,8 +30,8 @@ from app.protein_physics import (
 
 app = FastAPI(
     title="Helix Protein Forge Biophysics Engine",
-    version="2.0.0",
-    description="Computational Structural Biology, De-Novo Protein Folding pLDDT, Molecular Docking, Mutation ddG, Lipinski ADMET, 100 ns MD RMSD/MM-GBSA, and 1-Compartment PK/PD API.",
+    version="3.0.0",
+    description="Computational Structural Biology, De-Novo Protein Folding pLDDT, Molecular Docking, Mutation ddG, Lipinski ADMET, 100 ns MD RMSD/MM-GBSA, 1-Compartment PK/PD, and ProteinMPNN Inverse Folding API.",
 )
 
 app.add_middleware(
@@ -104,12 +105,20 @@ class PkpdSimulateRequest(BaseModel):
     steps: int = Field(default=145, ge=10, le=400)
 
 
+class InverseFoldRequest(BaseModel):
+    target_id: str = Field(default="egfr-kinase")
+    sampling_temperature: float = Field(default=0.25, ge=0.10, le=1.00)
+    optimize_surface_solubility: bool = Field(default=False)
+    preserve_pocket_anchors: bool = Field(default=True)
+    design_seed: int = Field(default=42, ge=0, le=100000)
+
+
 @app.get("/health")
 def health() -> dict[str, Any]:
     return {
         "status": "ok",
         "service": "helix-biophysics-engine",
-        "version": "2.0.0",
+        "version": "3.0.0",
         "targetsLoaded": len(list_targets()),
         "ligandsLoaded": len(list_ligands()),
     }
@@ -239,6 +248,20 @@ def post_pkpd_simulate(req: PkpdSimulateRequest) -> dict[str, Any]:
             ic50_nm=req.ic50_nm,
             toxic_cmax_nm=req.toxic_cmax_nm,
             steps=req.steps,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/v1/design/inverse-fold")
+def post_design_inverse_fold(req: InverseFoldRequest) -> dict[str, Any]:
+    try:
+        return evaluate_inverse_folding(
+            target_id=req.target_id,
+            sampling_temperature=req.sampling_temperature,
+            optimize_surface_solubility=req.optimize_surface_solubility,
+            preserve_pocket_anchors=req.preserve_pocket_anchors,
+            design_seed=req.design_seed,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

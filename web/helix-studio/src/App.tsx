@@ -1,9 +1,4 @@
-import React, { useMemo, useState } from "react";
-import { AdmetGauge } from "./components/AdmetGauge";
-import { MdPkpdLab } from "./components/MdPkpdLab";
-import { MutationLab } from "./components/MutationLab";
-import { ProteinViewport3D } from "./components/ProteinViewport3D";
-import { RamachandranPlot } from "./components/RamachandranPlot";
+import React, { Suspense, lazy, useMemo, useState } from "react";
 import {
   AdmetInput,
   LIGANDS_SPEC,
@@ -16,7 +11,27 @@ import {
 } from "./engines/proteinEngine";
 import { Locale, TRANSLATIONS } from "./i18n/translations";
 
-type WorkbenchTab = "DOCKING" | "RAMACHANDRAN" | "ADMET" | "MD_PKPD";
+// Lazy-loaded scientific workbenches for minimal initial entry bundle
+const ProteinViewport3D = lazy(() =>
+  import("./components/ProteinViewport3D").then((m) => ({ default: m.ProteinViewport3D })),
+);
+const RamachandranPlot = lazy(() =>
+  import("./components/RamachandranPlot").then((m) => ({ default: m.RamachandranPlot })),
+);
+const MutationLab = lazy(() =>
+  import("./components/MutationLab").then((m) => ({ default: m.MutationLab })),
+);
+const AdmetGauge = lazy(() =>
+  import("./components/AdmetGauge").then((m) => ({ default: m.AdmetGauge })),
+);
+const MdPkpdLab = lazy(() =>
+  import("./components/MdPkpdLab").then((m) => ({ default: m.MdPkpdLab })),
+);
+const InverseFoldLab = lazy(() =>
+  import("./components/InverseFoldLab").then((m) => ({ default: m.InverseFoldLab })),
+);
+
+type WorkbenchTab = "DOCKING" | "RAMACHANDRAN" | "ADMET" | "MD_PKPD" | "INVERSE_FOLD";
 
 function formatKd(kdNm: number): string {
   if (kdNm < 1.0) return `${(kdNm * 1000).toFixed(0)} pM`;
@@ -25,6 +40,21 @@ function formatKd(kdNm: number): string {
   if (kdNm < 1_000_000_000) return `${(kdNm / 1_000_000).toFixed(2)} mM`;
   return "> 1 M (No Lock)";
 }
+
+const LabSkeleton: React.FC<{ label: string; tall?: boolean }> = ({ label, tall = false }) => (
+  <div className={`lab-skeleton ${tall ? "lab-skeleton-tall" : ""}`} role="status" aria-live="polite">
+    <div className="skeleton-header">
+      <span className="skeleton-pulse-dot" />
+      <span className="micro-label">{label}</span>
+    </div>
+    <div className="skeleton-bar w-60" />
+    <div className="skeleton-block" />
+    <div className="skeleton-row">
+      <div className="skeleton-bar w-40" />
+      <div className="skeleton-bar w-30" />
+    </div>
+  </div>
+);
 
 export const App: React.FC = () => {
   const targets = useMemo(() => listTargets(), []);
@@ -283,7 +313,7 @@ export const App: React.FC = () => {
         </div>
       </section>
 
-      {/* Workbench Navigation Tabs (4 Deep Scientific Labs) */}
+      {/* Workbench Navigation Tabs (5 Deep Scientific Labs) */}
       <nav className="workbench-tabs" aria-label="Studio workbenches">
         <button
           type="button"
@@ -313,21 +343,30 @@ export const App: React.FC = () => {
         >
           {t.tab4}
         </button>
+        <button
+          type="button"
+          className={`tab-btn ${activeTab === "INVERSE_FOLD" ? "active" : ""}`}
+          onClick={() => setActiveTab("INVERSE_FOLD")}
+        >
+          {t.tab5}
+        </button>
       </nav>
 
       {/* Workbench Content */}
       <main className="workbench-main">
         {activeTab === "DOCKING" && (
           <div className="docking-layout">
-            {/* Left Column: Interactive 3D Three.js Viewport + Target Context */}
+            {/* Left Column: Lazy-Loaded Interactive 3D Three.js Viewport + Target Context */}
             <div className="docking-viewport-col">
-              <ProteinViewport3D
-                structure={structure}
-                docking={docking}
-                selectedResSeq={selectedResSeq}
-                onSelectResidue={(seq) => setSelectedResSeq(seq)}
-                locale={locale}
-              />
+              <Suspense fallback={<LabSkeleton label={t.loadingModule} tall />}>
+                <ProteinViewport3D
+                  structure={structure}
+                  docking={docking}
+                  selectedResSeq={selectedResSeq}
+                  onSelectResidue={(seq) => setSelectedResSeq(seq)}
+                  locale={locale}
+                />
+              </Suspense>
 
               <div className="panel-card target-brief">
                 <div className="brief-meta">
@@ -545,43 +584,57 @@ export const App: React.FC = () => {
 
         {activeTab === "RAMACHANDRAN" && (
           <div className="rama-tab-grid">
-            <RamachandranPlot
-              structure={structure}
-              selectedResSeq={selectedResSeq}
-              onSelectResidue={(seq) => setSelectedResSeq(seq)}
-              locale={locale}
-            />
-            <MutationLab
-              structure={structure}
-              selectedResSeq={selectedResSeq}
-              mutantAa={mutantAa}
-              onSelectResidue={(seq) => setSelectedResSeq(seq)}
-              onSelectMutantAa={(aa) => setMutantAa(aa)}
-              locale={locale}
-            />
+            <Suspense fallback={<LabSkeleton label={t.loadingModule} />}>
+              <RamachandranPlot
+                structure={structure}
+                selectedResSeq={selectedResSeq}
+                onSelectResidue={(seq) => setSelectedResSeq(seq)}
+                locale={locale}
+              />
+            </Suspense>
+            <Suspense fallback={<LabSkeleton label={t.loadingModule} />}>
+              <MutationLab
+                structure={structure}
+                selectedResSeq={selectedResSeq}
+                mutantAa={mutantAa}
+                onSelectResidue={(seq) => setSelectedResSeq(seq)}
+                onSelectMutantAa={(aa) => setMutantAa(aa)}
+                locale={locale}
+              />
+            </Suspense>
           </div>
         )}
 
         {activeTab === "ADMET" && (
-          <AdmetGauge
-            activeLigand={activeLigand}
-            dockingParams={dockingParams}
-            customDescriptors={admetInput}
-            onChangeDescriptors={setAdmetInput}
-            onSyncFromLigand={() => syncAdmetFromLigand(ligandId)}
-            locale={locale}
-          />
+          <Suspense fallback={<LabSkeleton label={t.loadingModule} tall />}>
+            <AdmetGauge
+              activeLigand={activeLigand}
+              dockingParams={dockingParams}
+              customDescriptors={admetInput}
+              onChangeDescriptors={setAdmetInput}
+              onSyncFromLigand={() => syncAdmetFromLigand(ligandId)}
+              locale={locale}
+            />
+          </Suspense>
         )}
 
         {activeTab === "MD_PKPD" && (
-          <MdPkpdLab
-            structure={structure}
-            activeLigand={activeLigand}
-            docking={docking}
-            dockingParams={dockingParams}
-            admet={admetSummary}
-            locale={locale}
-          />
+          <Suspense fallback={<LabSkeleton label={t.loadingModule} tall />}>
+            <MdPkpdLab
+              structure={structure}
+              activeLigand={activeLigand}
+              docking={docking}
+              dockingParams={dockingParams}
+              admet={admetSummary}
+              locale={locale}
+            />
+          </Suspense>
+        )}
+
+        {activeTab === "INVERSE_FOLD" && (
+          <Suspense fallback={<LabSkeleton label={t.loadingModule} tall />}>
+            <InverseFoldLab structure={structure} locale={locale} />
+          </Suspense>
         )}
       </main>
 

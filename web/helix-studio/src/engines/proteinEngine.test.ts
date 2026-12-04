@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
+import indexHtmlRaw from "../../index.html?raw";
+import appTsxRaw from "../App.tsx?raw";
+import { TRANSLATIONS } from "../i18n/translations";
 import {
+  AGGREGATION_KD_THRESHOLD,
   LIGANDS_SPEC,
   MD_DENAT_TEMP_K,
   MD_PHYSIO_TEMP_K,
@@ -8,9 +12,12 @@ import {
   T_STD_K,
   TARGETS_SPEC,
   classifyRamachandran,
+  computeIsoelectricPoint,
+  computeNetCharge,
   deltaGToKdNm,
   evaluateAdmetLipinski,
   evaluateDocking,
+  evaluateInverseFolding,
   exportMmCif,
   exportPdb,
   generateProteinStructure,
@@ -23,6 +30,11 @@ import {
   simulateMdTrajectory,
   simulatePkpdDosing,
 } from "./proteinEngine";
+
+const SOURCE_FILES_RAW = import.meta.glob(
+  ["../App.tsx", "../main.tsx", "../components/*.tsx", "../engines/proteinEngine.ts", "../i18n/*.ts"],
+  { query: "?raw", import: "default", eager: true },
+) as Record<string, string>;
 
 function dist3d(a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }): number {
   return Math.sqrt((a.x - b.x) ** 2 + (a.y - b.y) ** 2 + (a.z - b.z) ** 2);
@@ -586,6 +598,249 @@ describe("v2.0 1-Compartment Oral PK/PD Pharmacokinetic Dosing Simulator", () =>
     expect(lowDose.meanTargetOccupancyPct).toBeLessThan(midDose.meanTargetOccupancyPct);
     expect(midDose.meanTargetOccupancyPct).toBeLessThan(hiDose.meanTargetOccupancyPct);
     expect(hiDose.meanTargetOccupancyPct).toBeLessThanOrEqual(100);
+  });
+});
+
+describe("v3.0 Inverse-Folding (ProteinMPNN-Style) & Biologic Developability Parity", () => {
+  it("matches exact Python parity for EGFR baseline (T=0.25) and thermostable consensus (T=0.15)", () => {
+    const base = evaluateInverseFolding({
+      targetId: "egfr-kinase",
+      samplingTemperature: 0.25,
+      optimizeSurfaceSolubility: false,
+    });
+    expect(base.designedSequence).toBe("ITVAIKELREAATSPKANKEILTQLMPCVHRDLADFGLAKLGAEEKEY");
+    expect(base.sequenceRecoveryPct).toBeCloseTo(97.9, 1);
+    expect(base.meanShannonEntropyBits).toBeCloseTo(0.224, 3);
+    expect(base.perplexity).toBeCloseTo(1.168, 3);
+    expect(base.isoelectricPointPi).toBeCloseTo(5.547, 3);
+    expect(base.netChargePh74).toBeCloseTo(-1.0949, 3);
+    expect(base.maxHydropathy7).toBeCloseTo(2.86, 2);
+    expect(base.aggregationResidueCount).toBe(3);
+    expect(base.developabilityScore).toBeCloseTo(71.4, 1);
+    expect(base.solubilityRiskGrade).toBe("MODERATE_RISK");
+
+    const opt = evaluateInverseFolding({
+      targetId: "egfr-kinase",
+      samplingTemperature: 0.15,
+      optimizeSurfaceSolubility: true,
+    });
+    expect(opt.designedSequence).toBe("ETVAIKEDREAATSPKANKEILTQEMPCVHRDLADDGLAKDGAEEKEY");
+    expect(opt.sequenceRecoveryPct).toBeCloseTo(87.5, 1);
+    expect(opt.meanShannonEntropyBits).toBeCloseTo(0.206, 3);
+    expect(opt.isoelectricPointPi).toBeCloseTo(4.253, 3);
+    expect(opt.netChargePh74).toBeCloseTo(-6.0929, 3);
+    expect(opt.maxHydropathy7).toBeCloseTo(1.26, 2);
+    expect(opt.aggregationResidueCount).toBe(0);
+    expect(opt.developabilityScore).toBeCloseTo(100.0, 1);
+    expect(opt.solubilityRiskGrade).toBe("LOW_RISK_OPTIMAL");
+  });
+
+  it("matches exact Python parity at high sampling temperature (T=0.90) and KRAS G12C optimization", () => {
+    const hi = evaluateInverseFolding({
+      targetId: "egfr-kinase",
+      samplingTemperature: 0.9,
+      optimizeSurfaceSolubility: false,
+    });
+    expect(hi.designedSequence).toBe("WTVCVKCLRQDATAPDQNKKVFTRNMPCVHKEMQDFGLPTLGARYMEY");
+    expect(hi.sequenceRecoveryPct).toBeCloseTo(50.0, 1);
+    expect(hi.meanShannonEntropyBits).toBeCloseTo(3.055, 3);
+
+    const kras = evaluateInverseFolding({
+      targetId: "kras-g12c",
+      samplingTemperature: 0.15,
+      optimizeSurfaceSolubility: true,
+    });
+    expect(kras.designedSequence).toBe("KQQVGQCGDGKSALTKQLIQDEYDPILDTAGQEEYSAMRDQYMHYR");
+    expect(kras.wtAggregationResidueCount).toBe(8);
+    expect(kras.aggregationResidueCount).toBe(0);
+    expect(kras.maxHydropathy7).toBeCloseTo(0.829, 3);
+    expect(kras.isoelectricPointPi).toBeCloseTo(4.483, 3);
+    expect(kras.solubilityRiskGrade).toBe("LOW_RISK_OPTIMAL");
+  });
+
+  it("enforces strict Shannon entropy monotonicity and non-increasing recovery across T=0.10..1.00", () => {
+    const temps = [0.1, 0.25, 0.5, 0.75, 1.0];
+    for (const tid of Object.keys(TARGETS_SPEC)) {
+      const runs = temps.map((samplingTemperature) =>
+        evaluateInverseFolding({ targetId: tid, samplingTemperature }),
+      );
+      for (let i = 0; i < runs.length - 1; i++) {
+        expect(runs[i].meanShannonEntropyBits).toBeLessThan(runs[i + 1].meanShannonEntropyBits);
+        expect(runs[i].sequenceRecoveryPct).toBeGreaterThanOrEqual(runs[i + 1].sequenceRecoveryPct);
+      }
+      expect(runs[0].sequenceRecoveryPct).toBeGreaterThanOrEqual(90.0);
+      expect(runs[runs.length - 1].meanShannonEntropyBits).toBeGreaterThan(2.8);
+    }
+  });
+
+  it("locks 100% of active-site pocket anchors when preservePocketAnchors is true", () => {
+    const locked = evaluateInverseFolding({
+      targetId: "egfr-kinase",
+      samplingTemperature: 1.0,
+      preservePocketAnchors: true,
+    });
+    for (const res of locked.residues) {
+      if (res.isPocketAnchor) {
+        expect(res.designedAa).toBe(res.wildTypeAa);
+        expect(res.mutated).toBe(false);
+      }
+    }
+
+    const unlocked = evaluateInverseFolding({
+      targetId: "egfr-kinase",
+      samplingTemperature: 1.0,
+      preservePocketAnchors: false,
+    });
+    const mutAnchors = unlocked.residues.filter((r) => r.isPocketAnchor && r.mutated);
+    expect(mutAnchors.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("eliminates aggregation patches across EGFR, GLP-1R, and KRAS under thermostable solubility mode", () => {
+    for (const tid of ["egfr-kinase", "glp1r-agonist", "kras-g12c"]) {
+      const opt = evaluateInverseFolding({
+        targetId: tid,
+        samplingTemperature: 0.15,
+        optimizeSurfaceSolubility: true,
+      });
+      expect(opt.aggregationResidueCount).toBe(0);
+      expect(opt.aggregationPatches).toHaveLength(0);
+      expect(opt.maxHydropathy7).toBeLessThan(AGGREGATION_KD_THRESHOLD);
+      expect(opt.solubilityRiskGrade).toBe("LOW_RISK_OPTIMAL");
+      expect(opt.sequenceRecoveryPct).toBeGreaterThanOrEqual(85.0);
+    }
+  });
+
+  it("computes exact 7-residue Kyte-Doolittle sliding-window hydropathy on KRAS LVVVGA motif", () => {
+    const res = evaluateInverseFolding({ targetId: "kras-g12c", samplingTemperature: 0.15 });
+    expect(res.residues[0].wtHydropathy7).toBeCloseTo(4.1, 3);
+    expect(res.wtAggregationPatches.length).toBeGreaterThanOrEqual(1);
+    expect(res.wtAggregationPatches[0].startResSeq).toBe(6);
+  });
+
+  it("matches exact Python Henderson-Hasselbalch pI and net charge at pH 7.4", () => {
+    const piAcid = computeIsoelectricPoint("DDDDDD");
+    const piBase = computeIsoelectricPoint("KKKKKK");
+    expect(piAcid).toBeCloseTo(3.069, 3);
+    expect(piBase).toBeCloseTo(11.5, 3);
+    expect(computeNetCharge("DDDDDD", 7.4)).toBeCloseTo(-6.0573, 3);
+    expect(computeNetCharge("KKKKKK", 7.4)).toBeCloseTo(5.9384, 3);
+    expect(Math.abs(computeNetCharge("DDDDDD", piAcid))).toBeLessThan(0.01);
+    expect(Math.abs(computeNetCharge("KKKKKK", piBase))).toBeLessThan(0.01);
+  });
+
+  it("enforces strictly decreasing polypeptide net charge as pH increases", () => {
+    const seq = generateProteinStructure("egfr-kinase").residues.map((r) => r.aa).join("");
+    const phs = [2.0, 4.5, 7.4, 9.5, 12.5];
+    const charges = phs.map((ph) => computeNetCharge(seq, ph));
+    for (let i = 0; i < charges.length - 1; i++) {
+      expect(charges[i]).toBeGreaterThan(charges[i + 1]);
+    }
+  });
+
+  it("exports standards-compliant multi-FASTA containing Wild-Type and Designed sequences", () => {
+    const res = evaluateInverseFolding({
+      targetId: "glp1r-agonist",
+      samplingTemperature: 0.15,
+      optimizeSurfaceSolubility: true,
+    });
+    const lines = res.fastaText.trim().split("\n");
+    expect(lines).toHaveLength(4);
+    expect(lines[0]).toContain(">6X18_WT|glp1r-agonist");
+    expect(lines[1]).toBe(res.wildTypeSequence);
+    expect(lines[2]).toContain(">6X18_THERMOSTABLE_SOLUBLE|T=0.15");
+    expect(lines[3]).toBe(res.designedSequence);
+  });
+
+  it("satisfies perplexity = 2^H, determinism, seed diversity, and parameter bounds", () => {
+    const r1 = evaluateInverseFolding({ targetId: "sars-mpro", samplingTemperature: 0.7, designSeed: 42 });
+    const r2 = evaluateInverseFolding({ targetId: "sars-mpro", samplingTemperature: 0.7, designSeed: 42 });
+    const r3 = evaluateInverseFolding({ targetId: "sars-mpro", samplingTemperature: 0.7, designSeed: 99 });
+    expect(r1).toEqual(r2);
+    expect(r1.designedSequence).not.toBe(r3.designedSequence);
+    expect(r1.perplexity).toBeCloseTo(2 ** r1.meanShannonEntropyBits, 2);
+
+    expect(() => evaluateInverseFolding({ targetId: "missing" })).toThrow("Unknown target_id");
+    expect(() => evaluateInverseFolding({ samplingTemperature: 0.05 })).toThrow("sampling_temperature");
+    expect(() => evaluateInverseFolding({ samplingTemperature: 1.5 })).toThrow("sampling_temperature");
+  });
+});
+
+describe("v3.0 Security Hardening, OWASP CSP, Code-Splitting & Bilingual i18n Guards", () => {
+  it("enforces strict OWASP Content-Security-Policy meta tag in index.html with zero unsafe-eval", () => {
+    expect(indexHtmlRaw).toContain('http-equiv="Content-Security-Policy"');
+    expect(indexHtmlRaw).toContain("default-src 'self'");
+    expect(indexHtmlRaw).toContain("script-src 'self'");
+    expect(indexHtmlRaw).toContain("object-src 'none'");
+    expect(indexHtmlRaw).toContain("base-uri 'self'");
+    expect(indexHtmlRaw).toContain("form-action 'self'");
+    expect(indexHtmlRaw).not.toContain("unsafe-eval");
+  });
+
+  it("enforces zero SAST anti-patterns across all frontend TypeScript/React source modules", () => {
+    const files = Object.entries(SOURCE_FILES_RAW);
+    expect(files.length).toBeGreaterThanOrEqual(8);
+    const bannedPatterns: [string, RegExp][] = [
+      ["dangerouslySetInnerHTML", /dangerouslySetInnerHTML/],
+      ["innerHTML", /\.innerHTML\b/],
+      ["outerHTML", /\.outerHTML\b/],
+      ["eval", /\beval\s*\(/],
+      ["new Function", /\bnew\s+Function\s*\(/],
+      ["hardcoded secret", /(AKIA[0-9A-Z]{16}|sk-[a-zA-Z0-9]{20,}|ghp_[a-zA-Z0-9]{20,})/],
+    ];
+    for (const [filePath, src] of files) {
+      for (const [ruleName, regex] of bannedPatterns) {
+        expect(regex.test(src), `${filePath} violated SAST rule: ${ruleName}`).toBe(false);
+      }
+    }
+  });
+
+  it("enforces zero UI emojis across all frontend TypeScript/React source modules", () => {
+    const emojiRe = /[\u{1F300}-\u{1FAFF}\u2600-\u27BF]/u;
+    for (const [filePath, src] of Object.entries(SOURCE_FILES_RAW)) {
+      expect(emojiRe.test(src), `${filePath} contains disallowed emoji`).toBe(false);
+    }
+  });
+
+  it("verifies React.lazy + Suspense code-splitting for all 6 scientific workbench modules", () => {
+    expect(appTsxRaw).toContain("Suspense");
+    for (const mod of [
+      "ProteinViewport3D",
+      "RamachandranPlot",
+      "MutationLab",
+      "AdmetGauge",
+      "MdPkpdLab",
+      "InverseFoldLab",
+    ]) {
+      expect(appTsxRaw).toContain(`import("./components/${mod}")`);
+    }
+  });
+
+  it("enforces 1:1 EN and VI bilingual translation key parity with non-empty localized strings", () => {
+    const enKeys = Object.keys(TRANSLATIONS.en).sort();
+    const viKeys = Object.keys(TRANSLATIONS.vi).sort();
+    expect(enKeys).toEqual(viKeys);
+    expect(enKeys.length).toBeGreaterThanOrEqual(130);
+    for (const key of enKeys) {
+      const k = key as keyof typeof TRANSLATIONS.en;
+      expect(TRANSLATIONS.en[k].trim().length).toBeGreaterThan(0);
+      expect(TRANSLATIONS.vi[k].trim().length).toBeGreaterThan(0);
+    }
+    expect(TRANSLATIONS.en.tab5).not.toBe(TRANSLATIONS.vi.tab5);
+    expect(TRANSLATIONS.en.ifOptimizeBtn).not.toBe(TRANSLATIONS.vi.ifOptimizeBtn);
+  });
+
+  it("verifies residue-level inverse-folding telemetry invariants across all 4 targets", () => {
+    const maxBits = Math.log2(20);
+    for (const tid of Object.keys(TARGETS_SPEC)) {
+      const res = evaluateInverseFolding({ targetId: tid, samplingTemperature: 0.45 });
+      expect(res.residues).toHaveLength(res.residueCount);
+      for (const entry of res.residues) {
+        expect(entry.shannonEntropyBits).toBeGreaterThanOrEqual(0);
+        expect(entry.shannonEntropyBits).toBeLessThanOrEqual(maxBits + 0.001);
+        expect(entry.chosenProbability).toBeGreaterThan(0);
+        expect(entry.chosenProbability).toBeLessThanOrEqual(1);
+      }
+    }
   });
 });
 

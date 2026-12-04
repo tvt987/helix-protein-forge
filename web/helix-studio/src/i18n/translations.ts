@@ -20,6 +20,8 @@ export interface UiCopy {
   tab2: string;
   tab3: string;
   tab4: string;
+  tab5: string;
+  loadingModule: string;
   // Viewport 3D
   camLabel: string;
   camPocket: string;
@@ -174,6 +176,37 @@ export interface UiCopy {
   gateVerdictGo: string;
   gateVerdictHold: string;
   exportPreclinicalBtn: string;
+  // Tab 05: Inverse Folding & Biologic Developability
+  ifMicro: string;
+  ifTitle: string;
+  ifOptimizeBtn: string;
+  ifBaselineBtn: string;
+  ifExploreBtn: string;
+  ifTempLabel: string;
+  ifSeedLabel: string;
+  ifSurfaceToggle: string;
+  ifPocketToggle: string;
+  ifKpiRecovery: string;
+  ifKpiEntropy: string;
+  ifKpiPiCharge: string;
+  ifKpiAggDev: string;
+  ifChartTitle: string;
+  ifEntropyChartTitle: string;
+  ifWtLegend: string;
+  ifDesignedLegend: string;
+  ifThresholdLegend: string;
+  ifHoverHint: string;
+  ifAlignMicro: string;
+  ifAlignTitle: string;
+  ifWtLabel: string;
+  ifDesLabel: string;
+  ifMutatedLegend: string;
+  ifAnchorLegend: string;
+  ifPatchMicro: string;
+  ifPatchClear: string;
+  ifFastaMicro: string;
+  ifFastaTitle: string;
+  ifDownloadFasta: string;
   // Footer
   footerLeft: string;
   footerRight: string;
@@ -181,7 +214,7 @@ export interface UiCopy {
 
 export const TRANSLATIONS: Record<Locale, UiCopy> = {
   en: {
-    mastheadMicro: "COMPUTATIONAL STRUCTURAL BIOLOGY STUDIO // V2.0",
+    mastheadMicro: "COMPUTATIONAL STRUCTURAL BIOLOGY STUDIO // V3.0",
     targetLabel: "THERAPEUTIC TARGET",
     ligandLabel: "SMALL-MOLECULE LIGAND",
     langToggleAria: "Switch interface language",
@@ -196,10 +229,12 @@ export const TRANSLATIONS: Record<Locale, UiCopy> = {
     resUnit: "res",
     ro5Pass: "PASS",
     ro5Fail: "bRo5 FAIL",
-    tab1: "01 // 3D FOLDING pLDDT & DOCKING",
-    tab2: "02 // RAMACHANDRAN & MUTATION ddG",
-    tab3: "03 // ADMET RO5 & PDB EXPORT",
-    tab4: "04 // MD RMSD & PK/PD DOSING LAB",
+    tab1: "01 // 3D FOLDING & DOCKING",
+    tab2: "02 // RAMACHANDRAN & ddG",
+    tab3: "03 // ADMET & PDB EXPORT",
+    tab4: "04 // MD RMSD & PK/PD LAB",
+    tab5: "05 // INVERSE FOLD & DEVELOPABILITY",
+    loadingModule: "INITIALIZING BIOPHYSICS MODULE...",
     camLabel: "CAMERA",
     camPocket: "POCKET",
     camFullRibbon: "FULL RIBBON",
@@ -351,11 +386,42 @@ export const TRANSLATIONS: Record<Locale, UiCopy> = {
     gateVerdictGo: "GO // ADVANCE TO PRE-CLINICAL IND",
     gateVerdictHold: "HOLD // LEAD OPTIMIZATION REQUIRED",
     exportPreclinicalBtn: "EXPORT PRE-CLINICAL JSON REPORT",
-    footerLeft: "HELIX PROTEIN FORGE V2.0 // DETERMINISTIC BIOPHYSICS ENGINE (PYTHON 3.12 FASTAPI + TS TWIN)",
+    ifMicro: "PROTEINMPNN-STYLE BACKBONE INVERSE FOLDING",
+    ifTitle: "Sequence Redesign, Kyte-Doolittle Hydropathy & Developability",
+    ifOptimizeBtn: "OPTIMIZE THERMOSTABLE CONSENSUS (T=0.15)",
+    ifBaselineBtn: "BASELINE CONSENSUS (T=0.25)",
+    ifExploreBtn: "DIVERSITY EXPLORATION (T=0.80)",
+    ifTempLabel: "Boltzmann Sampling Temperature (T)",
+    ifSeedLabel: "Deterministic Design Seed",
+    ifSurfaceToggle: "Surface Gatekeeper Solubility Redesign (remove aggregation patches)",
+    ifPocketToggle: "Lock Active-Site Pocket Anchor Residues",
+    ifKpiRecovery: "SEQUENCE RECOVERY",
+    ifKpiEntropy: "SHANNON ENTROPY / PERP",
+    ifKpiPiCharge: "ISOELECTRIC pI / pH 7.4",
+    ifKpiAggDev: "AGGREGATION / DEV SCORE",
+    ifChartTitle: "KYTE-DOOLITTLE 7-RESIDUE HYDROPATHY & AGGREGATION HOTSPOTS",
+    ifEntropyChartTitle: "PER-RESIDUE SHANNON ENTROPY (BITS)",
+    ifWtLegend: "Wild-Type KD7",
+    ifDesignedLegend: "Designed KD7",
+    ifThresholdLegend: "Aggregation Gate (+1.60)",
+    ifHoverHint: "Hover or click residue position to inspect Boltzmann probability and hydropathy",
+    ifAlignMicro: "SEQUENCE ALIGNMENT DIFF",
+    ifAlignTitle: "Wild-Type vs Backbone-Designed Sequence",
+    ifWtLabel: "WT",
+    ifDesLabel: "DESIGN",
+    ifMutatedLegend: "Redesigned Substitution",
+    ifAnchorLegend: "Locked Pocket Anchor",
+    ifPatchMicro: "AGGREGATION-PRONE HYDROPHOBIC PATCHES (KD7 >= +1.60)",
+    ifPatchClear:
+      "Zero aggregation-prone hydrophobic patches detected across the 7-residue sliding window. Sequence meets low-risk soluble biologic developability criteria.",
+    ifFastaMicro: "SEQUENCE SERIALIZATION",
+    ifFastaTitle: "Multi-FASTA Sequence Export (Wild-Type + Designed)",
+    ifDownloadFasta: "EXPORT FASTA (.fasta)",
+    footerLeft: "HELIX PROTEIN FORGE V3.0 // DETERMINISTIC BIOPHYSICS ENGINE (PYTHON 3.12 FASTAPI + TS TWIN)",
     footerRight: "ARCHITECTED BY TRUONG VAN TINH // CAMBRIDGE STRUCTURAL LAB DAYLIGHT",
   },
   vi: {
-    mastheadMicro: "PHÒNG THÍ NGHIỆM SINH HỌC CẤU TRÚC TÍNH TOÁN // V2.0",
+    mastheadMicro: "PHÒNG THÍ NGHIỆM SINH HỌC CẤU TRÚC TÍNH TOÁN // V3.0",
     targetLabel: "MỤC TIÊU PROTEIN ĐIỀU TRỊ",
     ligandLabel: "PHÂN TỬ NHỎ (LIGAND)",
     langToggleAria: "Chuyển ngôn ngữ giao diện",
@@ -370,10 +436,12 @@ export const TRANSLATIONS: Record<Locale, UiCopy> = {
     resUnit: "acid amin",
     ro5Pass: "ĐẠT CHUẨN",
     ro5Fail: "VƯỢT RO5",
-    tab1: "01 // GẤP PROTEIN 3D & DOCKING",
-    tab2: "02 // RAMACHANDRAN & ĐỘT BIẾN ddG",
-    tab3: "03 // ADMET RO5 & XUẤT TỌA ĐỘ PDB",
-    tab4: "04 // ĐỘNG LỰC HỌC MD RMSD & PK/PD",
+    tab1: "01 // GẤP 3D & DOCKING",
+    tab2: "02 // RAMACHANDRAN & ddG",
+    tab3: "03 // ADMET & XUẤT PDB",
+    tab4: "04 // MD RMSD & PK/PD",
+    tab5: "05 // THIẾT KẾ CHUỖI & ĐỘ TAN",
+    loadingModule: "ĐANG NẠP MÔ-ĐUN LÝ SINH...",
     camLabel: "GÓC NHÌN",
     camPocket: "TÚI HOẠT ĐỘNG",
     camFullRibbon: "TOÀN MẠCH",
@@ -525,7 +593,38 @@ export const TRANSLATIONS: Record<Locale, UiCopy> = {
     gateVerdictGo: "ĐẠT // TIẾN LÊN HỒ SƠ TIỀN LÂM SÀNG IND",
     gateVerdictHold: "TẠM DỪNG // CẦN TỐI ƯU HÓA PHÂN TỬ",
     exportPreclinicalBtn: "XUẤT BÁO CÁO TIỀN LÂM SÀNG JSON",
-    footerLeft: "HELIX PROTEIN FORGE V2.0 // ĐỘNG CƠ LÝ SINH XÁC ĐỊNH (PYTHON 3.12 FASTAPI + TS TWIN)",
+    ifMicro: "THIẾT KẾ CHUỖI NGƯỢC KIỂU PROTEINMPNN",
+    ifTitle: "Tối ưu Chuỗi Acid Amin, Biểu đồ Kyte-Doolittle & Khả năng Phát triển",
+    ifOptimizeBtn: "TỐI ƯU ĐỒNG THUẬN BỀN NHIỆT (T=0.15)",
+    ifBaselineBtn: "CHUẨN CƠ SỞ (T=0.25)",
+    ifExploreBtn: "KHÁM PHÁ ĐA DẠNG (T=0.80)",
+    ifTempLabel: "Nhiệt độ lấy mẫu Boltzmann (T)",
+    ifSeedLabel: "Hạt giống thiết kế xác định (Seed)",
+    ifSurfaceToggle: "Tối ưu độ tan bề mặt (thay thế mảng kỵ nước gây kết tụ)",
+    ifPocketToggle: "Khóa cố định các acid amin neo túi hoạt động",
+    ifKpiRecovery: "PHỤC HỒI CHUỖI",
+    ifKpiEntropy: "ENTROPY SHANNON / PERP",
+    ifKpiPiCharge: "ĐIỂM ĐẲNG ĐIỆN pI / pH 7.4",
+    ifKpiAggDev: "KẾT TỤ / ĐIỂM PHÁT TRIỂN",
+    ifChartTitle: "BIỂU ĐỒ KỴ NƯỚC KYTE-DOOLITTLE 7 ACID AMIN & VÙNG KẾT TỤ",
+    ifEntropyChartTitle: "ENTROPY SHANNON TỪNG VỊ TRÍ (BITS)",
+    ifWtLegend: "Chuỗi gốc WT KD7",
+    ifDesignedLegend: "Chuỗi thiết kế KD7",
+    ifThresholdLegend: "Ngưỡng kết tụ (+1.60)",
+    ifHoverHint: "Di chuột hoặc bấm lên vị trí để xem xác suất Boltzmann và độ kỵ nước",
+    ifAlignMicro: "SO SÁNH CĂN HÀNG CHUỖI",
+    ifAlignTitle: "Chuỗi Gốc (Wild-Type) so với Chuỗi Thiết kế ProteinMPNN",
+    ifWtLabel: "GỐC",
+    ifDesLabel: "MỚI",
+    ifMutatedLegend: "Vị trí đột biến thiết kế",
+    ifAnchorLegend: "Điểm neo túi khóa cố định",
+    ifPatchMicro: "MẢNG KỴ NƯỚC CÓ NGUY CƠ KẾT TỤ (KD7 >= +1.60)",
+    ifPatchClear:
+      "Không phát hiện mảng kỵ nước kết tụ nào trên cửa sổ trượt 7 acid amin. Chuỗi đạt tiêu chuẩn độ tan sinh học rủi ro thấp.",
+    ifFastaMicro: "CHUẨN HÓA CHUỖI SINH HỌC",
+    ifFastaTitle: "Xuất Chuỗi Đa FASTA (Chuỗi Gốc + Thiết kế)",
+    ifDownloadFasta: "XUẤT FILE FASTA (.fasta)",
+    footerLeft: "HELIX PROTEIN FORGE V3.0 // ĐỘNG CƠ LÝ SINH XÁC ĐỊNH (PYTHON 3.12 FASTAPI + TS TWIN)",
     footerRight: "KIẾN TRÚC BỞI TRƯƠNG VĂN TÌNH // CAMBRIDGE STRUCTURAL LAB DAYLIGHT",
   },
 };
