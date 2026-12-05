@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
+import goldenVectors from "../../../../tests/golden_vectors.json";
 import indexHtmlRaw from "../../index.html?raw";
 import appTsxRaw from "../App.tsx?raw";
+import deepWbRaw from "../components/DeepBiophysicsWorkbench.tsx?raw";
+import stageRuntimeRaw from "../graphics/studioStageRuntime.ts?raw";
+import cryoSceneRaw from "../scene/HelixCryoScene.ts?raw";
 import { TRANSLATIONS } from "../i18n/translations";
 import {
   AGGREGATION_KD_THRESHOLD,
@@ -11,11 +15,14 @@ import {
   R_KCAL_MOL_K,
   T_STD_K,
   TARGETS_SPEC,
+  applyPointMutationToStructure,
   classifyRamachandran,
   computeIsoelectricPoint,
   computeNetCharge,
+  computeStructuralMetrics,
   deltaGToKdNm,
   evaluateAdmetLipinski,
+  evaluateApbsPotential,
   evaluateDocking,
   evaluateInverseFolding,
   exportMmCif,
@@ -25,6 +32,7 @@ import {
   listTargets,
   normalizeAngle,
   plddtToHexColor,
+  residueTitratedCharge,
   scanDeepMutational,
   scanPointMutation,
   simulateMdTrajectory,
@@ -801,18 +809,18 @@ describe("v3.0 Security Hardening, OWASP CSP, Code-Splitting & Bilingual i18n Gu
     }
   });
 
-  it("verifies React.lazy + Suspense code-splitting for all 6 scientific workbench modules", () => {
+  it("verifies Wave 11 Rule 5 lazy code-splitting (graphics-aaa + consolidated workbench-deep) and Field-Hardening guards", () => {
     expect(appTsxRaw).toContain("Suspense");
-    for (const mod of [
-      "ProteinViewport3D",
-      "RamachandranPlot",
-      "MutationLab",
-      "AdmetGauge",
-      "MdPkpdLab",
-      "InverseFoldLab",
-    ]) {
-      expect(appTsxRaw).toContain(`import("./components/${mod}")`);
+    expect(appTsxRaw).toContain("import('./components/ProteinViewport3D')");
+    expect(appTsxRaw).toContain("import('./components/DeepBiophysicsWorkbench')");
+    for (const mod of ["RamachandranPlot", "MutationLab", "AdmetGauge", "MdPkpdLab", "InverseFoldLab"]) {
+      expect(deepWbRaw).toContain(`./${mod}`);
     }
+    expect(stageRuntimeRaw).toContain("preserveDrawingBuffer: false");
+    expect(stageRuntimeRaw).toContain("fenceSync");
+    expect(cryoSceneRaw).toContain("e.ctrlKey || e.metaKey || e.altKey");
+    expect(indexHtmlRaw).not.toContain("fonts.googleapis.com");
+    expect(indexHtmlRaw).not.toContain("unpkg.com");
   });
 
   it("enforces 1:1 EN and VI bilingual translation key parity with non-empty localized strings", () => {
@@ -846,3 +854,188 @@ describe("v3.0 Security Hardening, OWASP CSP, Code-Splitting & Bilingual i18n Gu
 
 // Touch TARGETS_SPEC so unused-export checks stay clean
 expect(Object.keys(TARGETS_SPEC)).toHaveLength(4);
+
+describe("Wave 11 Shared Golden Vectors Parity (tests/golden_vectors.json <-> FastAPI 1:1)", () => {
+  it.each(goldenVectors.ramachandranCases)(
+    "matches golden Ramachandran classification for ($phi, $psi, $aa) -> $zone",
+    (c) => {
+      const res = classifyRamachandran(c.phi, c.psi, c.aa);
+      expect(res.classification).toBe(c.classification);
+      expect(res.zone).toBe(c.zone);
+      expect(res.energyKcalMol).toBeCloseTo(c.energyKcalMol, 3);
+    },
+  );
+
+  it.each(goldenVectors.structuralMetrics)(
+    "matches golden TM-score, canonical CA spacing, and hydrophobic core SASA for $targetId ($activeMutationCode)",
+    (vec) => {
+      const mut =
+        vec.activeMutationCode === "T790M" ? { resSeq: 790, mutantAa: "M" } : null;
+      const res = computeStructuralMetrics(vec.targetId, mut);
+      expect(res.helixMeanCaDistA).toBeCloseTo(vec.helixMeanCaDistA, 3);
+      expect(res.sheetMeanCaDistA).toBeCloseTo(vec.sheetMeanCaDistA, 3);
+      expect(res.helixMeanCaDistA).toBeGreaterThanOrEqual(3.78);
+      expect(res.helixMeanCaDistA).toBeLessThanOrEqual(3.88);
+      if (res.sheetMeanCaDistA > 0) {
+        expect(res.sheetMeanCaDistA).toBeGreaterThanOrEqual(3.7);
+        expect(res.sheetMeanCaDistA).toBeLessThanOrEqual(3.82);
+      }
+      expect(res.ramachandranFavoredPct).toBeGreaterThanOrEqual(80.0);
+      expect(res.tmScore).toBeCloseTo(vec.tmScore, 4);
+      expect(res.totalSasaA2).toBeCloseTo(vec.totalSasaA2, 2);
+      expect(res.hydrophobicSasaA2).toBeCloseTo(vec.hydrophobicSasaA2, 2);
+      expect(res.polarSasaA2).toBeCloseTo(vec.polarSasaA2, 2);
+      expect(res.buriedHydrophobicCoreA2).toBeCloseTo(vec.buriedHydrophobicCoreA2, 2);
+      expect(res.hydrophobicCoreBurialPct).toBeCloseTo(vec.hydrophobicCoreBurialPct, 2);
+      expect(res.totalSasaA2).toBeCloseTo(res.hydrophobicSasaA2 + res.polarSasaA2, 1);
+    },
+  );
+
+  it.each(goldenVectors.apbsProbes)(
+    "matches golden Debye-Huckel APBS electrostatic potential at ($x,$y,$z) pH=$ph for $targetId",
+    (probe) => {
+      const mut =
+        probe.mutationResSeq && probe.mutantAa
+          ? { resSeq: probe.mutationResSeq, mutantAa: probe.mutantAa }
+          : null;
+      const val = evaluateApbsPotential(
+        probe.targetId,
+        probe.x,
+        probe.y,
+        probe.z,
+        probe.ph,
+        0.15,
+        mut,
+      );
+      expect(val).toBeCloseTo(probe.potentialKtE, 3);
+      expect(val).toBeGreaterThanOrEqual(-12.0);
+      expect(val).toBeLessThanOrEqual(12.0);
+    },
+  );
+
+  it.each(goldenVectors.dockingVectors)(
+    "matches golden LJ+Coulomb+H-bond+mutation docking parity for $id",
+    (vec) => {
+      const res = evaluateDocking({
+        targetId: vec.targetId,
+        ligandId: vec.ligandId,
+        offsetX: vec.offsetX,
+        offsetY: vec.offsetY,
+        offsetZ: vec.offsetZ,
+        torsionDeg: vec.torsionDeg,
+        temperatureK: vec.temperatureK,
+        ph: vec.ph,
+        mutationResSeq: vec.mutationResSeq,
+        mutantAa: vec.mutantAa,
+      });
+      expect(res.deltaGKcalMol).toBeCloseTo(vec.deltaGKcalMol, 3);
+      expect(res.pKd).toBeCloseTo(vec.pKd, 3);
+      if (vec.kdNm < 1e9) {
+        expect(res.kdNm).toBeCloseTo(vec.kdNm, 2);
+      } else {
+        expect(Math.abs(res.kdNm - vec.kdNm) / vec.kdNm).toBeLessThan(1e-3);
+      }
+      expect(res.bindingState).toBe(vec.bindingState);
+      expect(res.hbondCount).toBe(vec.hbondCount);
+      expect(res.clashCount).toBe(vec.clashCount);
+      expect(res.minAtomDistance).toBeCloseTo(vec.minAtomDistance, 3);
+      expect(res.energyBreakdown.vdwKcalMol).toBeCloseTo(vec.energyBreakdown.vdwKcalMol, 3);
+      expect(res.energyBreakdown.hbondKcalMol).toBeCloseTo(vec.energyBreakdown.hbondKcalMol, 3);
+      expect(res.energyBreakdown.hydrophobicKcalMol).toBeCloseTo(vec.energyBreakdown.hydrophobicKcalMol, 3);
+      expect(res.energyBreakdown.electrostaticKcalMol).toBeCloseTo(vec.energyBreakdown.electrostaticKcalMol, 3);
+      expect(res.energyBreakdown.clashPenaltyKcalMol).toBeCloseTo(vec.energyBreakdown.clashPenaltyKcalMol, 3);
+      expect(res.energyBreakdown.torsionalPenaltyKcalMol).toBeCloseTo(vec.energyBreakdown.torsionalPenaltyKcalMol, 3);
+      expect(res.energyBreakdown.resistancePenaltyKcalMol).toBeCloseTo(
+        vec.energyBreakdown.resistancePenaltyKcalMol,
+        3,
+      );
+    },
+  );
+
+  it.each(goldenVectors.gibbsVectors)(
+    "matches golden Gibbs Kd & pKd thermodynamic identity at dG=$deltaGKcalMol, T=$temperatureK",
+    (vec) => {
+      const { kdNm, pKd } = deltaGToKdNm(vec.deltaGKcalMol, vec.temperatureK);
+      expect(pKd).toBeCloseTo(vec.pKd, 3);
+      expect(Math.abs(kdNm - vec.kdNm) / Math.max(vec.kdNm, 1e-6)).toBeLessThan(1e-3);
+      const rt = R_KCAL_MOL_K * vec.temperatureK;
+      expect(pKd).toBeCloseTo(-vec.deltaGKcalMol / (rt * Math.LN10), 3);
+    },
+  );
+
+  it.each(goldenVectors.mutationVectors)(
+    "matches golden clinical resistance ddG & foldChangeKd for $targetId $mutationCode",
+    (vec) => {
+      const m = scanPointMutation(vec.targetId, vec.resSeq, vec.mutantAa);
+      expect(m.mutationCode).toBe(vec.mutationCode);
+      expect(m.deltaDeltaGFold).toBeCloseTo(vec.deltaDeltaGFold, 3);
+      expect(m.deltaDeltaGBind).toBeCloseTo(vec.deltaDeltaGBind, 3);
+      expect(m.foldChangeKd).toBeCloseTo(vec.foldChangeKd, 2);
+      expect(m.classification).toBe(vec.classification);
+      if (["T790M", "E166V", "Y96D"].includes(vec.mutationCode)) {
+        expect(m.deltaDeltaGBind).toBeGreaterThan(0);
+        expect(m.foldChangeKd).toBeGreaterThan(1.0);
+      }
+    },
+  );
+
+  it.each(goldenVectors.admetVectors)(
+    "matches golden Lipinski Ro5 & Bickerton QED for $ligandId",
+    (vec) => {
+      const lig = LIGANDS_SPEC[vec.ligandId];
+      const ad = evaluateAdmetLipinski({
+        compoundName: lig.name,
+        molecularWeight: lig.molecularWeight,
+        logP: lig.logP,
+        hBondDonors: lig.hBondDonors,
+        hBondAcceptors: lig.hBondAcceptors,
+        tpsa: lig.tpsa,
+        rotatableBonds: lig.rotatableBonds,
+        aromaticRings: lig.aromaticRings,
+        structuralAlerts: lig.structuralAlerts,
+      });
+      expect(ad.lipinskiViolations).toBe(vec.lipinskiViolations);
+      expect(ad.lipinskiPass).toBe(vec.lipinskiPass);
+      expect(ad.qedScore).toBeCloseTo(vec.qedScore, 3);
+      expect(ad.qedScore).toBeGreaterThanOrEqual(0);
+      expect(ad.qedScore).toBeLessThanOrEqual(1);
+      expect(ad.bbbPermeability).toBe(vec.bbbPermeability);
+    },
+  );
+
+  it.each(goldenVectors.pdbExportVectors)(
+    "matches golden fixed-column PDB ATOM/HETATM/CONECT export for $targetId + $ligandId",
+    (vec) => {
+      const pdb = exportPdb({ targetId: vec.targetId, ligandId: vec.ligandId });
+      const lines = pdb.split("\n").filter((ln) => ln.trim().length > 0);
+      const atomLines = lines.filter((ln) => ln.startsWith("ATOM  "));
+      const hetLines = lines.filter((ln) => ln.startsWith("HETATM"));
+      const conectLines = lines.filter((ln) => ln.startsWith("CONECT"));
+      expect(atomLines).toHaveLength(vec.atomCount);
+      expect(hetLines).toHaveLength(vec.hetatmCount);
+      expect(conectLines).toHaveLength(vec.conectCount);
+      expect(atomLines[0]).toBe(vec.firstAtomLine);
+      expect(hetLines[0]).toBe(vec.firstHetatmLine);
+    },
+  );
+
+  it("mutates 3D pocket sidechain coordinates inward for bulky gatekeeper resistance T790M", () => {
+    const wt = generateProteinStructure("egfr-kinase");
+    const mut = applyPointMutationToStructure(wt, { resSeq: 790, mutantAa: "M" });
+    const wt790 = wt.residues.find((r) => r.resSeq === 790)!;
+    const mut790 = mut.residues.find((r) => r.resSeq === 790)!;
+    expect(mut790.aa).toBe("M");
+    expect(mut790.code3).toBe("MET");
+    const dWt = Math.hypot(wt790.sidechainX, wt790.sidechainY, wt790.sidechainZ);
+    const dMut = Math.hypot(mut790.sidechainX, mut790.sidechainY, mut790.sidechainZ);
+    expect(dMut).toBeLessThan(dWt - 1.0);
+  });
+
+  it("evaluates Henderson-Hasselbalch titrated partial charges accurately across pH", () => {
+    expect(residueTitratedCharge("D", 7.4)).toBeLessThan(-0.99);
+    expect(residueTitratedCharge("K", 7.4)).toBeGreaterThan(0.99);
+    expect(residueTitratedCharge("H", 5.0)).toBeGreaterThan(residueTitratedCharge("H", 8.0));
+    expect(residueTitratedCharge("A", 7.4)).toBe(0);
+  });
+});
+

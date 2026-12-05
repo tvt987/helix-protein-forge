@@ -1,0 +1,561 @@
+{
+  "schemaVersion": "1.0.0",
+  "constants": {
+    "R_KCAL_MOL_K": 0.00198720425864083,
+    "T_STD_K": 298.15
+  },
+  "ramachandranCases": [
+    {
+      "phi": -57.0,
+      "psi": -47.0,
+      "aa": "A",
+      "classification": "FAVORED",
+      "zone": "ALPHA_R",
+      "energyKcalMol": -1.716
+    },
+    {
+      "phi": -139.0,
+      "psi": 135.0,
+      "aa": "V",
+      "classification": "FAVORED",
+      "zone": "BETA",
+      "energyKcalMol": -1.528
+    },
+    {
+      "phi": -68.0,
+      "psi": 142.0,
+      "aa": "P",
+      "classification": "FAVORED",
+      "zone": "PPII",
+      "energyKcalMol": -1.8
+    },
+    {
+      "phi": 58.0,
+      "psi": 42.0,
+      "aa": "N",
+      "classification": "FAVORED",
+      "zone": "ALPHA_L",
+      "energyKcalMol": -1.8
+    },
+    {
+      "phi": -80.0,
+      "psi": 15.0,
+      "aa": "L",
+      "classification": "ALLOWED",
+      "zone": "BRIDGE",
+      "energyKcalMol": 2.15
+    },
+    {
+      "phi": 85.0,
+      "psi": -145.0,
+      "aa": "G",
+      "classification": "ALLOWED",
+      "zone": "GLY_SYMMETRIC",
+      "energyKcalMol": 2.15
+    },
+    {
+      "phi": 115.0,
+      "psi": -65.0,
+      "aa": "A",
+      "classification": "OUTLIER",
+      "zone": "FORBIDDEN",
+      "energyKcalMol": 6.5
+    }
+  ],
+  "structuralMetrics": [
+    {
+      "targetId": "egfr-kinase",
+      "residueCount": 48,
+      "meanPlddt": 81.01,
+      "tmScore": 0.8588,
+      "d0ScaleA": 2.1773,
+      "helixMeanCaDistA": 3.83,
+      "sheetMeanCaDistA": 3.76,
+      "totalSasaA2": 4287.87,
+      "hydrophobicSasaA2": 1246.77,
+      "polarSasaA2": 3041.1,
+      "buriedHydrophobicCoreA2": 2432.23,
+      "hydrophobicCoreBurialPct": 66.11,
+      "ramachandranFavoredPct": 85.4,
+      "activeMutationCode": null
+    },
+    {
+      "targetId": "sars-mpro",
+      "residueCount": 46,
+      "meanPlddt": 82.58,
+      "tmScore": 0.8726,
+      "d0ScaleA": 2.0953,
+      "helixMeanCaDistA": 3.83,
+      "sheetMeanCaDistA": 3.76,
+      "totalSasaA2": 3987.73,
+      "hydrophobicSasaA2": 853.16,
+      "polarSasaA2": 3134.57,
+      "buriedHydrophobicCoreA2": 2001.84,
+      "hydrophobicCoreBurialPct": 70.12,
+      "ramachandranFavoredPct": 89.1,
+      "activeMutationCode": null
+    },
+    {
+      "targetId": "glp1r-agonist",
+      "residueCount": 44,
+      "meanPlddt": 84.28,
+      "tmScore": 0.8617,
+      "d0ScaleA": 2.0097,
+      "helixMeanCaDistA": 3.83,
+      "sheetMeanCaDistA": 0.0,
+      "totalSasaA2": 3622.95,
+      "hydrophobicSasaA2": 865.78,
+      "polarSasaA2": 2757.17,
+      "buriedHydrophobicCoreA2": 2585.22,
+      "hydrophobicCoreBurialPct": 74.91,
+      "ramachandranFavoredPct": 93.2,
+      "activeMutationCode": null
+    },
+    {
+      "targetId": "kras-g12c",
+      "residueCount": 46,
+      "meanPlddt": 80.58,
+      "tmScore": 0.8376,
+      "d0ScaleA": 2.0953,
+      "helixMeanCaDistA": 3.83,
+      "sheetMeanCaDistA": 3.761,
+      "totalSasaA2": 3684.82,
+      "hydrophobicSasaA2": 776.67,
+      "polarSasaA2": 2908.15,
+      "buriedHydrophobicCoreA2": 2445.33,
+      "hydrophobicCoreBurialPct": 75.89,
+      "ramachandranFavoredPct": 93.5,
+      "activeMutationCode": null
+    },
+    {
+      "targetId": "egfr-kinase",
+      "residueCount": 48,
+      "meanPlddt": 81.01,
+      "tmScore": 0.8588,
+      "d0ScaleA": 2.1773,
+      "helixMeanCaDistA": 3.83,
+      "sheetMeanCaDistA": 3.76,
+      "totalSasaA2": 4292.03,
+      "hydrophobicSasaA2": 1264.69,
+      "polarSasaA2": 3027.34,
+      "buriedHydrophobicCoreA2": 2638.31,
+      "hydrophobicCoreBurialPct": 67.6,
+      "ramachandranFavoredPct": 85.4,
+      "activeMutationCode": "T790M"
+    }
+  ],
+  "apbsProbes": [
+    {
+      "targetId": "egfr-kinase",
+      "x": 0.0,
+      "y": 0.0,
+      "z": 0.0,
+      "ph": 7.4,
+      "mutationResSeq": null,
+      "mutantAa": null,
+      "potentialKtE": -0.3604
+    },
+    {
+      "targetId": "egfr-kinase",
+      "x": 3.6,
+      "y": 3.4,
+      "z": 0.2,
+      "ph": 5.5,
+      "mutationResSeq": null,
+      "mutantAa": null,
+      "potentialKtE": 0.091
+    },
+    {
+      "targetId": "egfr-kinase",
+      "x": -3.7,
+      "y": -3.5,
+      "z": -0.2,
+      "ph": 8.8,
+      "mutationResSeq": null,
+      "mutantAa": null,
+      "potentialKtE": -3.9961
+    },
+    {
+      "targetId": "egfr-kinase",
+      "x": 3.6,
+      "y": 3.4,
+      "z": 0.2,
+      "ph": 7.4,
+      "mutationResSeq": 790,
+      "mutantAa": "M",
+      "potentialKtE": 0.2768
+    },
+    {
+      "targetId": "sars-mpro",
+      "x": -3.6,
+      "y": -3.5,
+      "z": -0.2,
+      "ph": 7.4,
+      "mutationResSeq": 166,
+      "mutantAa": "V",
+      "potentialKtE": -0.1357
+    },
+    {
+      "targetId": "kras-g12c",
+      "x": 0.0,
+      "y": 0.0,
+      "z": 0.0,
+      "ph": 7.4,
+      "mutationResSeq": null,
+      "mutantAa": null,
+      "potentialKtE": -0.6425
+    }
+  ],
+  "dockingVectors": [
+    {
+      "id": "egfr_osimertinib_optimal",
+      "targetId": "egfr-kinase",
+      "ligandId": "osimertinib",
+      "offsetX": 0.0,
+      "offsetY": 0.0,
+      "offsetZ": 0.0,
+      "torsionDeg": 0.0,
+      "temperatureK": 298.15,
+      "ph": 7.4,
+      "mutationResSeq": null,
+      "mutantAa": null,
+      "deltaGKcalMol": -12.308,
+      "kdNm": 0.951,
+      "pKd": 9.022,
+      "bindingState": "NANOMOLAR_LOCK",
+      "minAtomDistance": 2.799,
+      "hbondCount": 5,
+      "clashCount": 0,
+      "energyBreakdown": {
+        "vdwKcalMol": -2.559,
+        "hbondKcalMol": -10.929,
+        "hydrophobicKcalMol": -0.559,
+        "electrostaticKcalMol": -0.461,
+        "clashPenaltyKcalMol": 0.0,
+        "torsionalPenaltyKcalMol": 2.2,
+        "chemotypePenaltyKcalMol": 0.0,
+        "resistancePenaltyKcalMol": 0.0
+      }
+    },
+    {
+      "id": "egfr_osimertinib_clash",
+      "targetId": "egfr-kinase",
+      "ligandId": "osimertinib",
+      "offsetX": 1.8,
+      "offsetY": 0.2,
+      "offsetZ": 0.0,
+      "torsionDeg": 10.0,
+      "temperatureK": 298.15,
+      "ph": 7.4,
+      "mutationResSeq": null,
+      "mutantAa": null,
+      "deltaGKcalMol": 8.792,
+      "kdNm": 2783432679228409.5,
+      "pKd": -6.445,
+      "bindingState": "STERIC_CLASH",
+      "minAtomDistance": 1.431,
+      "hbondCount": 2,
+      "clashCount": 4,
+      "energyBreakdown": {
+        "vdwKcalMol": -1.983,
+        "hbondKcalMol": -1.941,
+        "hydrophobicKcalMol": -0.356,
+        "electrostaticKcalMol": -0.262,
+        "clashPenaltyKcalMol": 11.135,
+        "torsionalPenaltyKcalMol": 2.2,
+        "chemotypePenaltyKcalMol": 0.0,
+        "resistancePenaltyKcalMol": 0.0
+      }
+    },
+    {
+      "id": "egfr_osimertinib_t790m",
+      "targetId": "egfr-kinase",
+      "ligandId": "osimertinib",
+      "offsetX": 0.0,
+      "offsetY": 0.0,
+      "offsetZ": 0.0,
+      "torsionDeg": 0.0,
+      "temperatureK": 298.15,
+      "ph": 7.4,
+      "mutationResSeq": 790,
+      "mutantAa": "M",
+      "deltaGKcalMol": -2.615,
+      "kdNm": 12111326.1183,
+      "pKd": 1.917,
+      "bindingState": "STERIC_CLASH",
+      "minAtomDistance": 1.536,
+      "hbondCount": 4,
+      "clashCount": 1,
+      "energyBreakdown": {
+        "vdwKcalMol": -2.766,
+        "hbondKcalMol": -8.729,
+        "hydrophobicKcalMol": -0.559,
+        "electrostaticKcalMol": -0.461,
+        "clashPenaltyKcalMol": 6.202,
+        "torsionalPenaltyKcalMol": 2.2,
+        "chemotypePenaltyKcalMol": 0.0,
+        "resistancePenaltyKcalMol": 1.498
+      }
+    },
+    {
+      "id": "mpro_nirmatrelvir_optimal",
+      "targetId": "sars-mpro",
+      "ligandId": "nirmatrelvir",
+      "offsetX": 0.0,
+      "offsetY": 0.0,
+      "offsetZ": 0.0,
+      "torsionDeg": 0.0,
+      "temperatureK": 298.15,
+      "ph": 7.4,
+      "mutationResSeq": null,
+      "mutantAa": null,
+      "deltaGKcalMol": -12.588,
+      "kdNm": 0.5928,
+      "pKd": 9.227,
+      "bindingState": "NANOMOLAR_LOCK",
+      "minAtomDistance": 2.763,
+      "hbondCount": 5,
+      "clashCount": 0,
+      "energyBreakdown": {
+        "vdwKcalMol": -2.566,
+        "hbondKcalMol": -10.81,
+        "hydrophobicKcalMol": -0.416,
+        "electrostaticKcalMol": -0.336,
+        "clashPenaltyKcalMol": 0.0,
+        "torsionalPenaltyKcalMol": 1.54,
+        "chemotypePenaltyKcalMol": 0.0,
+        "resistancePenaltyKcalMol": 0.0
+      }
+    },
+    {
+      "id": "mpro_nirmatrelvir_e166v",
+      "targetId": "sars-mpro",
+      "ligandId": "nirmatrelvir",
+      "offsetX": 0.0,
+      "offsetY": 0.0,
+      "offsetZ": 0.0,
+      "torsionDeg": 0.0,
+      "temperatureK": 298.15,
+      "ph": 7.4,
+      "mutationResSeq": 166,
+      "mutantAa": "V",
+      "deltaGKcalMol": -7.755,
+      "kdNm": 2067.9763,
+      "pKd": 5.684,
+      "bindingState": "WEAK_BINDER",
+      "minAtomDistance": 2.763,
+      "hbondCount": 4,
+      "clashCount": 0,
+      "energyBreakdown": {
+        "vdwKcalMol": -2.566,
+        "hbondKcalMol": -8.611,
+        "hydrophobicKcalMol": -1.054,
+        "electrostaticKcalMol": -0.165,
+        "clashPenaltyKcalMol": 0.0,
+        "torsionalPenaltyKcalMol": 1.54,
+        "chemotypePenaltyKcalMol": 0.0,
+        "resistancePenaltyKcalMol": 3.1
+      }
+    },
+    {
+      "id": "kras_sotorasib_optimal",
+      "targetId": "kras-g12c",
+      "ligandId": "sotorasib",
+      "offsetX": 0.0,
+      "offsetY": 0.0,
+      "offsetZ": 0.0,
+      "torsionDeg": 0.0,
+      "temperatureK": 298.15,
+      "ph": 7.4,
+      "mutationResSeq": null,
+      "mutantAa": null,
+      "deltaGKcalMol": -13.71,
+      "kdNm": 0.0892,
+      "pKd": 10.049,
+      "bindingState": "NANOMOLAR_LOCK",
+      "minAtomDistance": 2.779,
+      "hbondCount": 5,
+      "clashCount": 0,
+      "energyBreakdown": {
+        "vdwKcalMol": -2.567,
+        "hbondKcalMol": -10.87,
+        "hydrophobicKcalMol": -0.479,
+        "electrostaticKcalMol": -0.894,
+        "clashPenaltyKcalMol": 0.0,
+        "torsionalPenaltyKcalMol": 1.1,
+        "chemotypePenaltyKcalMol": 0.0,
+        "resistancePenaltyKcalMol": 0.0
+      }
+    },
+    {
+      "id": "egfr_osimertinib_acidic_ph",
+      "targetId": "egfr-kinase",
+      "ligandId": "osimertinib",
+      "offsetX": 0.0,
+      "offsetY": 0.0,
+      "offsetZ": 0.0,
+      "torsionDeg": 0.0,
+      "temperatureK": 310.15,
+      "ph": 5.6,
+      "mutationResSeq": null,
+      "mutantAa": null,
+      "deltaGKcalMol": -12.034,
+      "kdNm": 3.3137,
+      "pKd": 8.48,
+      "bindingState": "NANOMOLAR_LOCK",
+      "minAtomDistance": 2.799,
+      "hbondCount": 5,
+      "clashCount": 0,
+      "energyBreakdown": {
+        "vdwKcalMol": -2.559,
+        "hbondKcalMol": -10.745,
+        "hydrophobicKcalMol": -0.559,
+        "electrostaticKcalMol": -0.46,
+        "clashPenaltyKcalMol": 0.0,
+        "torsionalPenaltyKcalMol": 2.289,
+        "chemotypePenaltyKcalMol": 0.0,
+        "resistancePenaltyKcalMol": 0.0
+      }
+    }
+  ],
+  "gibbsVectors": [
+    {
+      "deltaGKcalMol": -12.28,
+      "temperatureK": 298.15,
+      "kdNm": 0.997,
+      "pKd": 9.001
+    },
+    {
+      "deltaGKcalMol": -9.55,
+      "temperatureK": 298.15,
+      "kdNm": 99.9543,
+      "pKd": 7.0
+    },
+    {
+      "deltaGKcalMol": -6.82,
+      "temperatureK": 310.15,
+      "kdNm": 15643.1807,
+      "pKd": 4.806
+    },
+    {
+      "deltaGKcalMol": 2.4,
+      "temperatureK": 298.15,
+      "kdNm": 57439705949.1456,
+      "pKd": -1.759
+    }
+  ],
+  "mutationVectors": [
+    {
+      "targetId": "egfr-kinase",
+      "resSeq": 790,
+      "mutantAa": "M",
+      "mutationCode": "T790M",
+      "deltaDeltaGFold": -0.019,
+      "deltaDeltaGBind": 1.498,
+      "foldChangeKd": 12.53,
+      "classification": "NEUTRAL"
+    },
+    {
+      "targetId": "egfr-kinase",
+      "resSeq": 858,
+      "mutantAa": "R",
+      "mutationCode": "L858R",
+      "deltaDeltaGFold": 3.69,
+      "deltaDeltaGBind": 1.25,
+      "foldChangeKd": 8.25,
+      "classification": "HIGHLY_DESTABILIZING"
+    },
+    {
+      "targetId": "sars-mpro",
+      "resSeq": 166,
+      "mutantAa": "V",
+      "mutationCode": "E166V",
+      "deltaDeltaGFold": -1.528,
+      "deltaDeltaGBind": 3.1,
+      "foldChangeKd": 187.2,
+      "classification": "STABILIZING"
+    },
+    {
+      "targetId": "kras-g12c",
+      "resSeq": 96,
+      "mutantAa": "D",
+      "mutationCode": "Y96D",
+      "deltaDeltaGFold": 2.798,
+      "deltaDeltaGBind": 1.25,
+      "foldChangeKd": 8.25,
+      "classification": "HIGHLY_DESTABILIZING"
+    },
+    {
+      "targetId": "glp1r-agonist",
+      "resSeq": 195,
+      "mutantAa": "A",
+      "mutationCode": "R195A",
+      "deltaDeltaGFold": -0.358,
+      "deltaDeltaGBind": 3.1,
+      "foldChangeKd": 187.2,
+      "classification": "NEUTRAL"
+    }
+  ],
+  "admetVectors": [
+    {
+      "ligandId": "osimertinib",
+      "lipinskiViolations": 0,
+      "lipinskiPass": true,
+      "qedScore": 0.707,
+      "logBB": -0.588,
+      "bbbPermeability": "MODERATE_BBB"
+    },
+    {
+      "ligandId": "nirmatrelvir",
+      "lipinskiViolations": 0,
+      "lipinskiPass": true,
+      "qedScore": 0.752,
+      "logBB": -1.529,
+      "bbbPermeability": "PERIPHERAL_RESTRICTED"
+    },
+    {
+      "ligandId": "sotorasib",
+      "lipinskiViolations": 1,
+      "lipinskiPass": true,
+      "qedScore": 0.751,
+      "logBB": -0.749,
+      "bbbPermeability": "PERIPHERAL_RESTRICTED"
+    },
+    {
+      "ligandId": "orforglipron",
+      "lipinskiViolations": 3,
+      "lipinskiPass": false,
+      "qedScore": 0.269,
+      "logBB": -1.236,
+      "bbbPermeability": "PERIPHERAL_RESTRICTED"
+    },
+    {
+      "ligandId": "gefitinib",
+      "lipinskiViolations": 0,
+      "lipinskiPass": true,
+      "qedScore": 0.848,
+      "logBB": -0.248,
+      "bbbPermeability": "CNS_PENETRANT"
+    }
+  ],
+  "pdbExportVectors": [
+    {
+      "targetId": "egfr-kinase",
+      "ligandId": "osimertinib",
+      "atomCount": 94,
+      "hetatmCount": 16,
+      "conectCount": 16,
+      "firstAtomLine": "ATOM      1  CA  ILE A 740      -8.888  10.091  -7.543  1.00 91.23           C  ",
+      "firstHetatmLine": "HETATM   96 C1   LIG B 901       0.000   0.000   0.000  1.00 95.00           C  "
+    },
+    {
+      "targetId": "sars-mpro",
+      "ligandId": "nirmatrelvir",
+      "atomCount": 88,
+      "hetatmCount": 16,
+      "conectCount": 16,
+      "firstAtomLine": "ATOM      1  CA  PRO A  39      -9.088  10.291  -7.743  1.00 89.89           C  ",
+      "firstHetatmLine": "HETATM   90 C1   LIG B 901       0.000   0.000   0.000  1.00 95.00           C  "
+    }
+  ]
+}

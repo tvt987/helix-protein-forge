@@ -1004,14 +1004,46 @@ def evaluate_docking(
     torsion_deg: float = 0.0,
     temperature_k: float = T_STD_K,
     ph: float = 7.4,
+    mutation_res_seq: int | None = None,
+    mutant_aa: str | None = None,
 ) -> dict[str, Any]:
-    """Vina-inspired molecular docking & thermodynamic affinity scorer."""
+    """Vina-inspired molecular docking & thermodynamic affinity scorer with live resistance mutation coupling."""
     if target_id not in TARGETS_SPEC:
         raise ValueError(f"Unknown target_id: {target_id}")
     if ligand_id not in LIGANDS_SPEC:
         raise ValueError(f"Unknown ligand_id: {ligand_id}")
 
     structure = generate_protein_structure(target_id)
+    resistance_penalty = 0.0
+    active_mutation_code: str | None = None
+    if mutation_res_seq is not None and mutant_aa is not None:
+        mut_code = mutant_aa.upper().strip()
+        if mut_code in AMINO_ACIDS:
+            mut_scan = scan_point_mutation(target_id, mutation_res_seq, mut_code)
+            if mut_scan["wildTypeAa"] != mut_scan["mutantAa"]:
+                active_mutation_code = mut_scan["mutationCode"]
+                resistance_penalty = float(mut_scan["deltaDeltaGBind"])
+                mut_props = AMINO_ACIDS[mut_code]
+                wt_props = AMINO_ACIDS[mut_scan["wildTypeAa"]]
+                vol_diff = mut_props.volume - wt_props.volume
+                for res in structure["residues"]:
+                    if res["resSeq"] == mutation_res_seq:
+                        res["aa"] = mut_props.code1
+                        res["code3"] = mut_props.code3
+                        res["name"] = mut_props.name
+                        res["interactionRole"] = mut_props.role
+                        if res["isPocketAnchor"]:
+                            res["pocketLabel"] = f"{mut_props.code3}{res['resSeq']} ({active_mutation_code})"
+                            if vol_diff > 25.0:
+                                inward_shift = min(1.65, 0.028 * vol_diff)
+                                tip = (res["sidechainX"], res["sidechainY"], res["sidechainZ"])
+                                dist_origin = max(_v_norm(tip), 1e-6)
+                                scale = max(0.35, (dist_origin - inward_shift) / dist_origin)
+                                res["sidechainX"] = _r(tip[0] * scale, 3)
+                                res["sidechainY"] = _r(tip[1] * scale, 3)
+                                res["sidechainZ"] = _r(tip[2] * scale, 3)
+                        break
+
     ligand = LIGANDS_SPEC[ligand_id]
     atoms = _transform_ligand_atoms(ligand, offset_x, offset_y, offset_z, torsion_deg)
 
@@ -1141,6 +1173,7 @@ def evaluate_docking(
         + clash_penalty
         + torsional_penalty
         + chemotype_penalty
+        + resistance_penalty
     )
     delta_g = _r(delta_g, 3)
 
@@ -1160,6 +1193,7 @@ def evaluate_docking(
         "targetId": target_id,
         "ligandId": ligand_id,
         "ligandName": ligand["name"],
+        "activeMutationCode": active_mutation_code,
         "pose": {
             "offsetX": _r(offset_x, 3),
             "offsetY": _r(offset_y, 3),
@@ -1182,6 +1216,7 @@ def evaluate_docking(
             "clashPenaltyKcalMol": _r(clash_penalty, 3),
             "torsionalPenaltyKcalMol": _r(torsional_penalty, 3),
             "chemotypePenaltyKcalMol": _r(chemotype_penalty, 3),
+            "resistancePenaltyKcalMol": _r(resistance_penalty, 3),
         },
         "hbondCount": len(hbonds),
         "clashCount": len(clashes),
@@ -2260,6 +2295,171 @@ def evaluate_inverse_folding(
         "fastaText": fasta_text,
         "residues": per_residue,
     }
+
+
+# ---------------------------------------------------------------------------
+# Wave 11: TM-Score Structural Confidence, Hydrophobic Core SASA & APBS Field
+# ---------------------------------------------------------------------------
+
+MAX_ASA_TIEN_2013: dict[str, float] = {
+    "A": 129.0,
+    "R": 274.0,
+    "N": 195.0,
+    "D": 193.0,
+    "C": 167.0,
+    "Q": 225.0,
+    "E": 223.0,
+    "G": 104.0,
+    "H": 224.0,
+    "I": 197.0,
+    "L": 201.0,
+    "K": 236.0,
+    "M": 224.0,
+    "F": 240.0,
+    "P": 159.0,
+    "S": 155.0,
+    "T": 172.0,
+    "W": 285.0,
+    "Y": 263.0,
+    "V": 174.0,
+}
+
+APBS_BJERRUM_WATER_A: float = 7.135
+
+
+def residue_titrated_charge(aa: str, ph: float) -> float:
+    """Henderson-Hasselbalch sidechain partial charge at arbitrary buffer pH."""
+    code = aa.upper().strip()
+    props = AMINO_ACIDS.get(code)
+    if props is None:
+        return 0.0
+    if code in ("D", "E", "C", "Y") and props.pka is not None:
+        return -1.0 / (1.0 + (10.0 ** (props.pka - ph)))
+    if code in ("K", "R", "H") and props.pka is not None:
+        return 1.0 / (1.0 + (10.0 ** (ph - props.pka)))
+    if code in ("N", "Q", "S", "T"):
+        return -0.08
+    return 0.0
+
+
+def evaluate_apbs_potential(
+    target_id: str,
+    x: float,
+    y: float,
+    z: float,
+    ph: float = 7.4,
+    ionic_strength_m: float = 0.15,
+    mutation_res_seq: int | None = None,
+    mutant_aa: str | None = None,
+) -> float:
+    """Analytical Debye-Huckel linearized Poisson-Boltzmann potential (kT/e)."""
+    structure = generate_protein_structure(target_id)
+    kappa = math.sqrt(max(ionic_strength_m, 0.001)) / 3.04
+    mut_code = mutant_aa.upper().strip() if mutant_aa else None
+    phi_total = 0.0
+    for res in structure["residues"]:
+        aa = mut_code if (mutation_res_seq is not None and res["resSeq"] == mutation_res_seq and mut_code in AMINO_ACIDS) else res["aa"]
+        q = residue_titrated_charge(aa, ph)
+        if abs(q) < 1e-6:
+            continue
+        dx = x - float(res["sidechainX"])
+        dy = y - float(res["sidechainY"])
+        dz = z - float(res["sidechainZ"])
+        r_eff = math.sqrt(dx * dx + dy * dy + dz * dz + 2.25)
+        phi_total += APBS_BJERRUM_WATER_A * q * math.exp(-kappa * r_eff) / r_eff
+    return _r(max(-12.0, min(12.0, phi_total)), 4)
+
+
+def compute_structural_metrics(
+    target_id: str,
+    mutation_res_seq: int | None = None,
+    mutant_aa: str | None = None,
+) -> dict[str, Any]:
+    """Compute canonical CA spacing, Zhang-Skolnick TM-score, and Tien-2013 Hydrophobic Core SASA."""
+    structure = generate_protein_structure(target_id)
+    residues = structure["residues"]
+    n_res = len(residues)
+
+    mut_code: str | None = None
+    mut_ddg_fold = 0.0
+    active_mutation_code: str | None = None
+    if mutation_res_seq is not None and mutant_aa is not None:
+        candidate = mutant_aa.upper().strip()
+        if candidate in AMINO_ACIDS:
+            mut_scan = scan_point_mutation(target_id, mutation_res_seq, candidate)
+            if mut_scan["wildTypeAa"] != mut_scan["mutantAa"]:
+                mut_code = candidate
+                mut_ddg_fold = float(mut_scan["deltaDeltaGFold"])
+                active_mutation_code = mut_scan["mutationCode"]
+
+    # 1. Canonical virtual C-alpha distances per secondary structure
+    helix_dists: list[float] = []
+    sheet_dists: list[float] = []
+    for idx in range(n_res - 1):
+        r0 = residues[idx]
+        r1 = residues[idx + 1]
+        if r0["segmentName"] == r1["segmentName"]:
+            d = _v_dist((r0["x"], r0["y"], r0["z"]), (r1["x"], r1["y"], r1["z"]))
+            if r0["secondaryStructure"] == "HELIX":
+                helix_dists.append(d)
+            elif r0["secondaryStructure"] == "SHEET":
+                sheet_dists.append(d)
+
+    helix_mean_ca = _r(sum(helix_dists) / len(helix_dists), 3) if helix_dists else 0.0
+    sheet_mean_ca = _r(sum(sheet_dists) / len(sheet_dists), 3) if sheet_dists else 0.0
+
+    # 2. Zhang & Skolnick (2004) TM-score from AlphaFold pLDDT expected coordinate error
+    d0 = max(0.5, 1.24 * ((max(n_res - 15, 1)) ** (1.0 / 3.0)) - 1.8)
+    tm_sum = 0.0
+    total_sasa = 0.0
+    hydrophobic_sasa = 0.0
+    polar_sasa = 0.0
+    buried_hydrophobic = 0.0
+    total_hydrophobic_max = 0.0
+
+    for res in residues:
+        is_mut_site = mut_code is not None and res["resSeq"] == mutation_res_seq
+        aa = mut_code if is_mut_site and mut_code is not None else res["aa"]
+        props = AMINO_ACIDS[aa]
+        plddt = float(res["plddt"])
+        di = 0.25 + 6.5 * (((100.0 - plddt) / 100.0) ** 1.65)
+        if is_mut_site and mut_ddg_fold > 0.0:
+            di += mut_ddg_fold * 0.35
+        tm_sum += 1.0 / (1.0 + ((di / d0) ** 2))
+
+        max_asa = MAX_ASA_TIEN_2013[aa]
+        burial = float(res["burial"])
+        exposed_frac = max(0.05, min(1.0, 1.0 - burial))
+        res_sasa = max_asa * exposed_frac
+        res_buried = max_asa * (1.0 - exposed_frac)
+        total_sasa += res_sasa
+        if props.hydropathy > 0.0:
+            hydrophobic_sasa += res_sasa
+            buried_hydrophobic += res_buried
+            total_hydrophobic_max += max_asa
+        else:
+            polar_sasa += res_sasa
+
+    tm_score = _r(tm_sum / n_res, 4)
+    core_burial_pct = _r(100.0 * buried_hydrophobic / max(total_hydrophobic_max, 1.0), 2)
+
+    return {
+        "targetId": target_id,
+        "residueCount": n_res,
+        "meanPlddt": structure["meanPlddt"],
+        "tmScore": tm_score,
+        "d0ScaleA": _r(d0, 4),
+        "helixMeanCaDistA": helix_mean_ca,
+        "sheetMeanCaDistA": sheet_mean_ca,
+        "totalSasaA2": _r(total_sasa, 2),
+        "hydrophobicSasaA2": _r(hydrophobic_sasa, 2),
+        "polarSasaA2": _r(polar_sasa, 2),
+        "buriedHydrophobicCoreA2": _r(buried_hydrophobic, 2),
+        "hydrophobicCoreBurialPct": core_burial_pct,
+        "ramachandranFavoredPct": structure["ramachandranSummary"]["favoredPct"],
+        "activeMutationCode": active_mutation_code,
+    }
+
 
 
 

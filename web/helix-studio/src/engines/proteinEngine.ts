@@ -194,6 +194,28 @@ export interface StericClash {
   proteinPos: Vec3;
 }
 
+export interface ActiveMutationSpec {
+  resSeq: number;
+  mutantAa: string;
+}
+
+export interface StructuralMetricsResult {
+  targetId: string;
+  residueCount: number;
+  meanPlddt: number;
+  tmScore: number;
+  d0ScaleA: number;
+  helixMeanCaDistA: number;
+  sheetMeanCaDistA: number;
+  totalSasaA2: number;
+  hydrophobicSasaA2: number;
+  polarSasaA2: number;
+  buriedHydrophobicCoreA2: number;
+  hydrophobicCoreBurialPct: number;
+  ramachandranFavoredPct: number;
+  activeMutationCode: string | null;
+}
+
 export interface DockingParams {
   targetId: string;
   ligandId: string;
@@ -203,12 +225,15 @@ export interface DockingParams {
   torsionDeg?: number;
   temperatureK?: number;
   ph?: number;
+  mutationResSeq?: number | null;
+  mutantAa?: string | null;
 }
 
 export interface DockingResult {
   targetId: string;
   ligandId: string;
   ligandName: string;
+  activeMutationCode?: string | null;
   pose: {
     offsetX: number;
     offsetY: number;
@@ -231,6 +256,7 @@ export interface DockingResult {
     clashPenaltyKcalMol: number;
     torsionalPenaltyKcalMol: number;
     chemotypePenaltyKcalMol: number;
+    resistancePenaltyKcalMol?: number;
   };
   hbondCount: number;
   clashCount: number;
@@ -1467,6 +1493,8 @@ export function evaluateDocking(params: DockingParams): DockingResult {
     torsionDeg = 0.0,
     temperatureK = T_STD_K,
     ph = 7.4,
+    mutationResSeq = null,
+    mutantAa = null,
   } = params;
 
   const ligand = LIGANDS_SPEC[ligandId];
@@ -1475,6 +1503,45 @@ export function evaluateDocking(params: DockingParams): DockingResult {
   }
 
   const structure = generateProteinStructure(targetId);
+  let resistancePenalty = 0.0;
+  let activeMutationCode: string | null = null;
+  if (mutationResSeq !== null && mutationResSeq !== undefined && mutantAa) {
+    const mutCode = mutantAa.trim().toUpperCase();
+    if (AMINO_ACIDS[mutCode]) {
+      const mutScan = scanPointMutation(targetId, mutationResSeq, mutCode);
+      if (mutScan.wildTypeAa !== mutScan.mutantAa) {
+        activeMutationCode = mutScan.mutationCode;
+        resistancePenalty = mutScan.deltaDeltaGBind;
+        const mutProps = AMINO_ACIDS[mutCode];
+        const wtProps = AMINO_ACIDS[mutScan.wildTypeAa];
+        const volDiff = mutProps.volume - wtProps.volume;
+        for (const res of structure.residues) {
+          if (res.resSeq === mutationResSeq) {
+            res.aa = mutProps.code1;
+            res.code3 = mutProps.code3;
+            res.name = mutProps.name;
+            res.interactionRole = mutProps.role;
+            if (res.isPocketAnchor) {
+              res.pocketLabel = `${mutProps.code3}${res.resSeq} (${activeMutationCode})`;
+              if (volDiff > 25.0) {
+                const inwardShift = Math.min(1.65, 0.028 * volDiff);
+                const distOrigin = Math.max(
+                  Math.hypot(res.sidechainX, res.sidechainY, res.sidechainZ),
+                  1e-6,
+                );
+                const scale = Math.max(0.35, (distOrigin - inwardShift) / distOrigin);
+                res.sidechainX = r(res.sidechainX * scale, 3);
+                res.sidechainY = r(res.sidechainY * scale, 3);
+                res.sidechainZ = r(res.sidechainZ * scale, 3);
+              }
+            }
+            break;
+          }
+        }
+      }
+    }
+  }
+
   const atoms = transformLigandAtoms(ligand, offsetX, offsetY, offsetZ, torsionDeg);
   const pocketResidues = structure.residues.filter((res) => res.isPocketAnchor);
 
@@ -1605,7 +1672,8 @@ export function evaluateDocking(params: DockingParams): DockingResult {
       electrostaticEnergy +
       clashPenalty +
       torsionalPenalty +
-      chemotypePenalty,
+      chemotypePenalty +
+      resistancePenalty,
     3,
   );
 
@@ -1627,6 +1695,7 @@ export function evaluateDocking(params: DockingParams): DockingResult {
     targetId,
     ligandId,
     ligandName: ligand.name,
+    activeMutationCode,
     pose: {
       offsetX: r(offsetX, 3),
       offsetY: r(offsetY, 3),
@@ -1649,6 +1718,7 @@ export function evaluateDocking(params: DockingParams): DockingResult {
       clashPenaltyKcalMol: r(clashPenalty, 3),
       torsionalPenaltyKcalMol: r(torsionalPenalty, 3),
       chemotypePenaltyKcalMol: r(chemotypePenalty, 3),
+      resistancePenaltyKcalMol: r(resistancePenalty, 3),
     },
     hbondCount: hbonds.length,
     clashCount: clashes.length,
@@ -2745,3 +2815,238 @@ export function evaluateInverseFolding(params: InverseFoldParams = {}): InverseF
     residues: perResidue,
   };
 }
+
+// ---------------------------------------------------------------------------
+// Wave 11: TM-Score Structural Confidence, Hydrophobic Core SASA & APBS Field
+// ---------------------------------------------------------------------------
+
+export const MAX_ASA_TIEN_2013: Readonly<Record<string, number>> = {
+  A: 129.0,
+  R: 274.0,
+  N: 195.0,
+  D: 193.0,
+  C: 167.0,
+  Q: 225.0,
+  E: 223.0,
+  G: 104.0,
+  H: 224.0,
+  I: 197.0,
+  L: 201.0,
+  K: 236.0,
+  M: 224.0,
+  F: 240.0,
+  P: 159.0,
+  S: 155.0,
+  T: 172.0,
+  W: 285.0,
+  Y: 263.0,
+  V: 174.0,
+};
+
+export const APBS_BJERRUM_WATER_A = 7.135;
+
+export function residueTitratedCharge(aa: string, ph: number): number {
+  const code = aa.trim().toUpperCase();
+  const props = AMINO_ACIDS[code];
+  if (!props) return 0.0;
+  if ((code === "D" || code === "E" || code === "C" || code === "Y") && props.pka !== null) {
+    return -1.0 / (1.0 + 10.0 ** (props.pka - ph));
+  }
+  if ((code === "K" || code === "R" || code === "H") && props.pka !== null) {
+    return 1.0 / (1.0 + 10.0 ** (ph - props.pka));
+  }
+  if (code === "N" || code === "Q" || code === "S" || code === "T") {
+    return -0.08;
+  }
+  return 0.0;
+}
+
+export function evaluateApbsPotentialFromResidues(
+  residues: readonly ResidueNode[],
+  x: number,
+  y: number,
+  z: number,
+  ph = 7.4,
+  ionicStrengthM = 0.15,
+  activeMutation?: ActiveMutationSpec | null,
+): number {
+  const kappa = Math.sqrt(Math.max(ionicStrengthM, 0.001)) / 3.04;
+  const mutCode = activeMutation?.mutantAa ? activeMutation.mutantAa.trim().toUpperCase() : null;
+  let phiTotal = 0.0;
+  for (let i = 0; i < residues.length; i++) {
+    const res = residues[i];
+    const aa =
+      activeMutation && res.resSeq === activeMutation.resSeq && mutCode && AMINO_ACIDS[mutCode]
+        ? mutCode
+        : res.aa;
+    const q = residueTitratedCharge(aa, ph);
+    if (Math.abs(q) < 1e-6) continue;
+    const dx = x - res.sidechainX;
+    const dy = y - res.sidechainY;
+    const dz = z - res.sidechainZ;
+    const rEff = Math.sqrt(dx * dx + dy * dy + dz * dz + 2.25);
+    phiTotal += (APBS_BJERRUM_WATER_A * q * Math.exp(-kappa * rEff)) / rEff;
+  }
+  return r(Math.max(-12.0, Math.min(12.0, phiTotal)), 4);
+}
+
+export function evaluateApbsPotential(
+  targetId: string,
+  x: number,
+  y: number,
+  z: number,
+  ph = 7.4,
+  ionicStrengthM = 0.15,
+  activeMutation?: ActiveMutationSpec | null,
+): number {
+  const structure = generateProteinStructure(targetId);
+  return evaluateApbsPotentialFromResidues(
+    structure.residues,
+    x,
+    y,
+    z,
+    ph,
+    ionicStrengthM,
+    activeMutation,
+  );
+}
+
+export function applyPointMutationToStructure(
+  structure: ProteinStructure,
+  activeMutation?: ActiveMutationSpec | null,
+): ProteinStructure {
+  if (!activeMutation) return structure;
+  const mutCode = activeMutation.mutantAa.trim().toUpperCase();
+  const mutProps = AMINO_ACIDS[mutCode];
+  if (!mutProps) return structure;
+  const targetRes = structure.residues.find((res) => res.resSeq === activeMutation.resSeq);
+  if (!targetRes || targetRes.aa === mutCode) return structure;
+
+  const wtProps = AMINO_ACIDS[targetRes.aa];
+  const volDiff = mutProps.volume - wtProps.volume;
+  const mutLabel = `${wtProps.code1}${targetRes.resSeq}${mutProps.code1}`;
+
+  const clonedResidues = structure.residues.map((res) => {
+    if (res.resSeq !== activeMutation.resSeq) return res;
+    let sx = res.sidechainX;
+    let sy = res.sidechainY;
+    let sz = res.sidechainZ;
+    if (res.isPocketAnchor && volDiff > 25.0) {
+      const inwardShift = Math.min(1.65, 0.028 * volDiff);
+      const distOrigin = Math.max(Math.hypot(sx, sy, sz), 1e-6);
+      const scale = Math.max(0.35, (distOrigin - inwardShift) / distOrigin);
+      sx = r(sx * scale, 3);
+      sy = r(sy * scale, 3);
+      sz = r(sz * scale, 3);
+    }
+    return {
+      ...res,
+      aa: mutProps.code1,
+      code3: mutProps.code3,
+      name: mutProps.name,
+      interactionRole: mutProps.role,
+      pocketLabel: res.isPocketAnchor ? `${mutProps.code3}${res.resSeq} (${mutLabel})` : res.pocketLabel,
+      sidechainX: sx,
+      sidechainY: sy,
+      sidechainZ: sz,
+    };
+  });
+
+  return { ...structure, residues: clonedResidues };
+}
+
+export function computeStructuralMetrics(
+  targetId: string,
+  activeMutation?: ActiveMutationSpec | null,
+): StructuralMetricsResult {
+  const structure = generateProteinStructure(targetId);
+  const residues = structure.residues;
+  const nRes = residues.length;
+
+  let mutCode: string | null = null;
+  let mutDdgFold = 0.0;
+  let activeMutationCode: string | null = null;
+  if (activeMutation && activeMutation.mutantAa) {
+    const candidate = activeMutation.mutantAa.trim().toUpperCase();
+    if (AMINO_ACIDS[candidate]) {
+      const mutScan = scanPointMutation(targetId, activeMutation.resSeq, candidate);
+      if (mutScan.wildTypeAa !== mutScan.mutantAa) {
+        mutCode = candidate;
+        mutDdgFold = mutScan.deltaDeltaGFold;
+        activeMutationCode = mutScan.mutationCode;
+      }
+    }
+  }
+
+  const helixDists: number[] = [];
+  const sheetDists: number[] = [];
+  for (let idx = 0; idx < nRes - 1; idx++) {
+    const r0 = residues[idx];
+    const r1 = residues[idx + 1];
+    if (r0.segmentName === r1.segmentName) {
+      const d = vDist([r0.x, r0.y, r0.z], [r1.x, r1.y, r1.z]);
+      if (r0.secondaryStructure === "HELIX") helixDists.push(d);
+      else if (r0.secondaryStructure === "SHEET") sheetDists.push(d);
+    }
+  }
+
+  const helixMeanCaDistA = helixDists.length
+    ? r(helixDists.reduce((a, b) => a + b, 0) / helixDists.length, 3)
+    : 0.0;
+  const sheetMeanCaDistA = sheetDists.length
+    ? r(sheetDists.reduce((a, b) => a + b, 0) / sheetDists.length, 3)
+    : 0.0;
+
+  const d0 = Math.max(0.5, 1.24 * Math.max(nRes - 15, 1) ** (1.0 / 3.0) - 1.8);
+  let tmSum = 0.0;
+  let totalSasa = 0.0;
+  let hydrophobicSasa = 0.0;
+  let polarSasa = 0.0;
+  let buriedHydrophobic = 0.0;
+  let totalHydrophobicMax = 0.0;
+
+  for (const res of residues) {
+    const isMutSite = mutCode !== null && activeMutation !== undefined && activeMutation !== null && res.resSeq === activeMutation.resSeq;
+    const aa = isMutSite && mutCode ? mutCode : res.aa;
+    const props = AMINO_ACIDS[aa];
+    let di = 0.25 + 6.5 * ((100.0 - res.plddt) / 100.0) ** 1.65;
+    if (isMutSite && mutDdgFold > 0.0) {
+      di += mutDdgFold * 0.35;
+    }
+    tmSum += 1.0 / (1.0 + (di / d0) ** 2);
+
+    const maxAsa = MAX_ASA_TIEN_2013[aa];
+    const exposedFrac = Math.max(0.05, Math.min(1.0, 1.0 - res.burial));
+    const resSasa = maxAsa * exposedFrac;
+    const resBuried = maxAsa * (1.0 - exposedFrac);
+    totalSasa += resSasa;
+    if (props.hydropathy > 0.0) {
+      hydrophobicSasa += resSasa;
+      buriedHydrophobic += resBuried;
+      totalHydrophobicMax += maxAsa;
+    } else {
+      polarSasa += resSasa;
+    }
+  }
+
+  const tmScore = r(tmSum / nRes, 4);
+  const coreBurialPct = r((100.0 * buriedHydrophobic) / Math.max(totalHydrophobicMax, 1.0), 2);
+
+  return {
+    targetId,
+    residueCount: nRes,
+    meanPlddt: structure.meanPlddt,
+    tmScore,
+    d0ScaleA: r(d0, 4),
+    helixMeanCaDistA,
+    sheetMeanCaDistA,
+    totalSasaA2: r(totalSasa, 2),
+    hydrophobicSasaA2: r(hydrophobicSasa, 2),
+    polarSasaA2: r(polarSasa, 2),
+    buriedHydrophobicCoreA2: r(buriedHydrophobic, 2),
+    hydrophobicCoreBurialPct: coreBurialPct,
+    ramachandranFavoredPct: structure.ramachandranSummary.favoredPct,
+    activeMutationCode,
+  };
+}
+

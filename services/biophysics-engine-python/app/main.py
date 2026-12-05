@@ -14,7 +14,9 @@ from pydantic import BaseModel, Field
 from app.protein_physics import (
     MD_PHYSIO_TEMP_K,
     T_STD_K,
+    compute_structural_metrics,
     evaluate_admet_lipinski,
+    evaluate_apbs_potential,
     evaluate_docking,
     evaluate_inverse_folding,
     export_mmcif,
@@ -51,6 +53,8 @@ class DockingRequest(BaseModel):
     torsion_deg: float = Field(default=0.0, ge=-180.0, le=180.0)
     temperature_k: float = Field(default=T_STD_K, ge=250.0, le=360.0)
     ph: float = Field(default=7.4, ge=4.0, le=10.0)
+    mutation_res_seq: int | None = Field(default=None, ge=1)
+    mutant_aa: str | None = Field(default=None, min_length=1, max_length=1)
 
 
 class MutationScanRequest(BaseModel):
@@ -151,7 +155,26 @@ def post_docking_evaluate(req: DockingRequest) -> dict[str, Any]:
             torsion_deg=req.torsion_deg,
             temperature_k=req.temperature_k,
             ph=req.ph,
+            mutation_res_seq=req.mutation_res_seq,
+            mutant_aa=req.mutant_aa,
         )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/v1/protein/metrics")
+def get_structural_metrics(
+    target_id: str = Query(default="egfr-kinase"),
+    mutation_res_seq: int | None = Query(default=None, ge=1),
+    mutant_aa: str | None = Query(default=None, min_length=1, max_length=1),
+    ph: float = Query(default=7.4, ge=4.0, le=10.0),
+) -> dict[str, Any]:
+    try:
+        metrics = compute_structural_metrics(target_id, mutation_res_seq, mutant_aa)
+        metrics["pocketApbsPotentialKtE"] = evaluate_apbs_potential(
+            target_id, 0.0, 0.0, 0.0, ph, 0.15, mutation_res_seq, mutant_aa
+        )
+        return metrics
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 

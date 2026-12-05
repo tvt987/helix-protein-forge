@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import math
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -20,18 +22,24 @@ from app.protein_physics import (
     classify_ramachandran,
     compute_isoelectric_point,
     compute_net_charge,
+    compute_structural_metrics,
     delta_g_to_kd_nm,
     evaluate_admet_lipinski,
+    evaluate_apbs_potential,
     evaluate_docking,
     evaluate_inverse_folding,
     export_mmcif,
     export_pdb,
     generate_protein_structure,
+    residue_titrated_charge,
     scan_deep_mutational,
     scan_point_mutation,
     simulate_md_trajectory,
     simulate_pkpd_dosing,
 )
+
+GOLDEN_VECTORS_PATH = Path(__file__).resolve().parents[3] / "tests" / "golden_vectors.json"
+GOLDEN_VECTORS = json.loads(GOLDEN_VECTORS_PATH.read_text(encoding="utf-8"))
 
 client = TestClient(app)
 
@@ -883,3 +891,170 @@ def test_api_openapi_schema_exposes_v3_inverse_fold_route() -> None:
     assert "/api/v1/design/inverse-fold" in schema["paths"]
     assert "/api/v1/md/trajectory" in schema["paths"]
     assert "/api/v1/pkpd/simulate" in schema["paths"]
+    assert "/api/v1/protein/metrics" in schema["paths"]
+
+
+# ---------------------------------------------------------------------------
+# 6. Shared Golden Vectors Parity (Wave 11 FE <-> FastAPI Exact Lock)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("case", GOLDEN_VECTORS["ramachandranCases"])
+def test_golden_ramachandran_dihedral_classification(case: dict) -> None:
+    res = classify_ramachandran(case["phi"], case["psi"], case["aa"])
+    assert res["classification"] == case["classification"]
+    assert res["zone"] == case["zone"]
+    assert res["energyKcalMol"] == pytest.approx(case["energyKcalMol"], abs=1e-3)
+
+
+@pytest.mark.parametrize("vec", GOLDEN_VECTORS["structuralMetrics"])
+def test_golden_structural_metrics_tm_score_and_hydrophobic_sasa(vec: dict) -> None:
+    mut_seq = 790 if vec["activeMutationCode"] == "T790M" else None
+    mut_aa = "M" if vec["activeMutationCode"] == "T790M" else None
+    res = compute_structural_metrics(vec["targetId"], mut_seq, mut_aa)
+    assert res["helixMeanCaDistA"] == pytest.approx(vec["helixMeanCaDistA"], abs=1e-3)
+    assert res["sheetMeanCaDistA"] == pytest.approx(vec["sheetMeanCaDistA"], abs=1e-3)
+    assert 3.78 <= res["helixMeanCaDistA"] <= 3.88
+    if res["sheetMeanCaDistA"] > 0:
+        assert 3.70 <= res["sheetMeanCaDistA"] <= 3.82
+    assert res["ramachandranFavoredPct"] >= 80.0
+    assert res["tmScore"] == pytest.approx(vec["tmScore"], abs=1e-4)
+    assert 0.5 < res["tmScore"] <= 1.0
+    assert res["totalSasaA2"] == pytest.approx(vec["totalSasaA2"], abs=0.05)
+    assert res["hydrophobicSasaA2"] == pytest.approx(vec["hydrophobicSasaA2"], abs=0.05)
+    assert res["polarSasaA2"] == pytest.approx(vec["polarSasaA2"], abs=0.05)
+    assert res["buriedHydrophobicCoreA2"] == pytest.approx(vec["buriedHydrophobicCoreA2"], abs=0.05)
+    assert res["hydrophobicCoreBurialPct"] == pytest.approx(vec["hydrophobicCoreBurialPct"], abs=0.05)
+    assert res["totalSasaA2"] == pytest.approx(res["hydrophobicSasaA2"] + res["polarSasaA2"], abs=0.05)
+
+
+@pytest.mark.parametrize("probe", GOLDEN_VECTORS["apbsProbes"])
+def test_golden_apbs_electrostatic_potential_probes(probe: dict) -> None:
+    val = evaluate_apbs_potential(
+        probe["targetId"],
+        probe["x"],
+        probe["y"],
+        probe["z"],
+        probe["ph"],
+        0.15,
+        probe["mutationResSeq"],
+        probe["mutantAa"],
+    )
+    assert val == pytest.approx(probe["potentialKtE"], abs=1e-3)
+    assert -12.0 <= val <= 12.0
+
+
+@pytest.mark.parametrize("vec", GOLDEN_VECTORS["dockingVectors"])
+def test_golden_docking_lj_coulomb_hbond_and_mutations(vec: dict) -> None:
+    res = evaluate_docking(
+        vec["targetId"],
+        vec["ligandId"],
+        vec["offsetX"],
+        vec["offsetY"],
+        vec["offsetZ"],
+        vec["torsionDeg"],
+        vec["temperatureK"],
+        vec["ph"],
+        vec["mutationResSeq"],
+        vec["mutantAa"],
+    )
+    assert res["deltaGKcalMol"] == pytest.approx(vec["deltaGKcalMol"], abs=1e-3)
+    assert res["kdNm"] == pytest.approx(vec["kdNm"], rel=1e-3, abs=1e-3)
+    assert res["pKd"] == pytest.approx(vec["pKd"], abs=1e-3)
+    assert res["bindingState"] == vec["bindingState"]
+    assert res["hbondCount"] == vec["hbondCount"]
+    assert res["clashCount"] == vec["clashCount"]
+    assert res["minAtomDistance"] == pytest.approx(vec["minAtomDistance"], abs=1e-3)
+    for k, expected in vec["energyBreakdown"].items():
+        assert res["energyBreakdown"][k] == pytest.approx(expected, abs=1e-3)
+
+
+@pytest.mark.parametrize("vec", GOLDEN_VECTORS["gibbsVectors"])
+def test_golden_gibbs_thermodynamics_identity(vec: dict) -> None:
+    kd, pkd = delta_g_to_kd_nm(vec["deltaGKcalMol"], vec["temperatureK"])
+    assert kd == pytest.approx(vec["kdNm"], rel=1e-4, abs=1e-4)
+    assert pkd == pytest.approx(vec["pKd"], abs=1e-3)
+    rt = R_KCAL_MOL_K * vec["temperatureK"]
+    expected_pkd = -vec["deltaGKcalMol"] / (rt * math.log(10.0))
+    assert pkd == pytest.approx(expected_pkd, abs=1e-3)
+
+
+@pytest.mark.parametrize("vec", GOLDEN_VECTORS["mutationVectors"])
+def test_golden_clinical_resistance_mutations(vec: dict) -> None:
+    m = scan_point_mutation(vec["targetId"], vec["resSeq"], vec["mutantAa"])
+    assert m["mutationCode"] == vec["mutationCode"]
+    assert m["deltaDeltaGFold"] == pytest.approx(vec["deltaDeltaGFold"], abs=1e-3)
+    assert m["deltaDeltaGBind"] == pytest.approx(vec["deltaDeltaGBind"], abs=1e-3)
+    assert m["foldChangeKd"] == pytest.approx(vec["foldChangeKd"], rel=1e-3, abs=1e-2)
+    assert m["classification"] == vec["classification"]
+    if vec["mutationCode"] in ("T790M", "E166V", "Y96D"):
+        assert m["deltaDeltaGBind"] > 0.0
+        assert m["foldChangeKd"] > 1.0
+
+
+@pytest.mark.parametrize("vec", GOLDEN_VECTORS["admetVectors"])
+def test_golden_lipinski_and_bickerton_qed(vec: dict) -> None:
+    lig = LIGANDS_SPEC[vec["ligandId"]]
+    ad = evaluate_admet_lipinski(
+        lig["molecularWeight"],
+        lig["logP"],
+        lig["hBondDonors"],
+        lig["hBondAcceptors"],
+        lig["tpsa"],
+        lig["rotatableBonds"],
+        lig["aromaticRings"],
+        lig["structuralAlerts"],
+        lig["name"],
+    )
+    assert ad["lipinskiViolations"] == vec["lipinskiViolations"]
+    assert ad["lipinskiPass"] is vec["lipinskiPass"]
+    assert ad["qedScore"] == pytest.approx(vec["qedScore"], abs=1e-3)
+    assert 0.0 <= ad["qedScore"] <= 1.0
+    assert ad["bbbPermeability"] == vec["bbbPermeability"]
+
+
+@pytest.mark.parametrize("vec", GOLDEN_VECTORS["pdbExportVectors"])
+def test_golden_pdb_fixed_column_serialization(vec: dict) -> None:
+    pdb = export_pdb(vec["targetId"], vec["ligandId"])
+    lines = [ln for ln in pdb.splitlines() if ln.strip()]
+    atom_lines = [ln for ln in lines if ln.startswith("ATOM  ")]
+    het_lines = [ln for ln in lines if ln.startswith("HETATM")]
+    conect_lines = [ln for ln in lines if ln.startswith("CONECT")]
+    assert len(atom_lines) == vec["atomCount"]
+    assert len(het_lines) == vec["hetatmCount"]
+    assert len(conect_lines) == vec["conectCount"]
+    assert atom_lines[0] == vec["firstAtomLine"]
+    assert het_lines[0] == vec["firstHetatmLine"]
+
+
+def test_api_structural_metrics_and_live_mutation_docking_endpoints() -> None:
+    r_wt = client.get("/api/v1/protein/metrics", params={"target_id": "egfr-kinase", "ph": 7.4})
+    assert r_wt.status_code == 200
+    d_wt = r_wt.json()
+    assert 0.8 < d_wt["tmScore"] < 1.0
+    assert d_wt["totalSasaA2"] > 3000.0
+    assert "pocketApbsPotentialKtE" in d_wt
+
+    r_mut = client.post(
+        "/api/v1/docking/evaluate",
+        json={
+            "target_id": "egfr-kinase",
+            "ligand_id": "osimertinib",
+            "mutation_res_seq": 790,
+            "mutant_aa": "M",
+        },
+    )
+    assert r_mut.status_code == 200
+    d_mut = r_mut.json()
+    assert d_mut["activeMutationCode"] == "T790M"
+    assert d_mut["bindingState"] == "STERIC_CLASH"
+    assert d_mut["clashCount"] >= 1
+    assert d_mut["energyBreakdown"]["resistancePenaltyKcalMol"] > 1.0
+
+
+def test_titrated_charge_henderson_hasselbalch_bounds() -> None:
+    assert residue_titrated_charge("D", 7.4) < -0.99
+    assert residue_titrated_charge("K", 7.4) > 0.99
+    assert residue_titrated_charge("H", 5.0) > residue_titrated_charge("H", 8.0)
+    assert residue_titrated_charge("A", 7.4) == 0.0
+
