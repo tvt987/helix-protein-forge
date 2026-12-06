@@ -28,6 +28,11 @@ const DeepBiophysicsWorkbench = lazy(() =>
     default: m.DeepBiophysicsWorkbench,
   })),
 );
+const ProjectDocsDrawer = lazy(() =>
+  import('./components/ProjectDocsDrawer').then((m) => ({
+    default: m.ProjectDocsDrawer,
+  })),
+);
 
 const DEEP_SECTIONS: readonly DeepLabSection[] = [
   'RAMACHANDRAN',
@@ -111,6 +116,7 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
+      if (document.querySelector('[data-testid="project-docs-drawer"]')) return;
       const action = matchStudioShortcut(ev, DEEP_SECTIONS.length);
       if (!action) return;
       switch (action.type) {
@@ -449,6 +455,9 @@ export const App: React.FC = () => {
           <button type="button" className="masthead-btn mono" onClick={handleQuickPdbExport}>
             .PDB
           </button>
+          <Suspense fallback={null}>
+            <ProjectDocsDrawer locale={locale} />
+          </Suspense>
           <div className="lang-toggle" role="group" aria-label={t.langToggleAria}>
             <button
               type="button"

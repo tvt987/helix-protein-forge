@@ -1,5 +1,14 @@
 import * as THREE from 'three';
 import {
+  BiolabDirectorState,
+  BiolabPhaseId,
+  advanceBiolabDirector,
+  createBiolabDirectorState,
+  evaluateBiolabChoreography,
+  selectBiolabPhase,
+  toggleBiolabAutoCycle,
+} from '../engines/biolabActivityDirector';
+import {
   AMINO_ACIDS,
   ActiveMutationSpec,
   DockingResult,
@@ -8,6 +17,7 @@ import {
   evaluateApbsPotentialFromResidues,
   plddtToHexColor,
 } from '../engines/proteinEngine';
+import { LivingBiolabActors } from './livingBiolabActors';
 import {
   CalloutAnchor,
   ClinicalDaylightPMREM,
@@ -53,6 +63,8 @@ export interface HelixSceneState {
   readonly autoRotate: boolean;
   readonly isPaused: boolean;
   readonly measureMode: boolean;
+  readonly activityPhase: BiolabPhaseId;
+  readonly activityAutoCycle: boolean;
 }
 
 export interface HelixSceneCallbacks {
@@ -63,16 +75,17 @@ export interface HelixSceneCallbacks {
     callouts: readonly ProjectedCalloutPin[],
     measurements: readonly ProjectedMeasurement[],
   ) => void;
+  readonly onActivityPhaseChange?: (phase: BiolabPhaseId) => void;
 }
 
 const CAMERA_PRESETS: Record<
   CameraPreset,
   { theta: number; phi: number; radius: number; targetY: number }
 > = {
-  POCKET: { theta: 0.62, phi: 1.16, radius: 33.4, targetY: -0.9 },
-  FULL_RIBBON: { theta: 0.9, phi: 1.14, radius: 37.8, targetY: -1.0 },
+  POCKET: { theta: 0.48, phi: 1.18, radius: 42.4, targetY: -1.1 },
+  FULL_RIBBON: { theta: 0.72, phi: 1.15, radius: 45.2, targetY: -1.1 },
   CUTAWAY_MACRO: { theta: 0.42, phi: 1.28, radius: 15.2, targetY: 0.0 },
-  TOP: { theta: 0.08, phi: 0.28, radius: 30.5, targetY: -0.4 },
+  TOP: { theta: 0.08, phi: 0.28, radius: 36.5, targetY: -0.4 },
 };
 
 const CPK_HEX: Record<string, number> = {
@@ -523,6 +536,8 @@ export class HelixCryoSceneController {
   private readonly ligandGroup = new THREE.Group();
   private readonly watersGroup = new THREE.Group();
   private readonly stageGroup = new THREE.Group();
+  private readonly livingActors: LivingBiolabActors;
+  private directorState: BiolabDirectorState;
 
   private ribbonMesh: THREE.Mesh | null = null;
   private surfaceMesh: THREE.Mesh | null = null;
@@ -619,11 +634,11 @@ export class HelixCryoSceneController {
     this.keyLight.castShadow = true;
     this.keyLight.shadow.mapSize.set(shadowSz, shadowSz);
     this.keyLight.shadow.camera.near = 6;
-    this.keyLight.shadow.camera.far = 68;
-    this.keyLight.shadow.camera.left = -18;
-    this.keyLight.shadow.camera.right = 18;
-    this.keyLight.shadow.camera.top = 18;
-    this.keyLight.shadow.camera.bottom = -18;
+    this.keyLight.shadow.camera.far = 76;
+    this.keyLight.shadow.camera.left = -24;
+    this.keyLight.shadow.camera.right = 24;
+    this.keyLight.shadow.camera.top = 24;
+    this.keyLight.shadow.camera.bottom = -24;
     this.keyLight.shadow.bias = -0.00045;
     this.scene.add(this.keyLight);
 
@@ -819,6 +834,13 @@ export class HelixCryoSceneController {
     this.scene.add(this.ligandGroup);
     this.scene.add(this.watersGroup);
 
+    this.livingActors = new LivingBiolabActors();
+    this.scene.add(this.livingActors.root);
+    this.directorState = createBiolabDirectorState(
+      initialState.activityPhase,
+      initialState.activityAutoCycle,
+    );
+
     this.buildCryoLabEnclosure(titaniumPbr, sapphireRingPbr, alabasterDeckPbr, breadboardPbr);
     this.buildCrystallographicWaters();
 
@@ -826,6 +848,11 @@ export class HelixCryoSceneController {
     this.rulerTool.addPin([3.6, 3.48, 0.22], [1.25, 1.96, 0.22], 'T790-L3');
 
     this.syncStateToScene(initialState);
+    this.livingActors.update(
+      0.016,
+      0,
+      evaluateBiolabChoreography(this.directorState),
+    );
     this.attachPointerListeners();
     this.runtime.start(this.onFrame);
   }
@@ -1479,6 +1506,7 @@ export class HelixCryoSceneController {
       this.rimLight.intensity = 0.92;
       this.runtime.renderer.toneMappingExposure = 1.06;
     }
+    this.livingActors.setDarkMode(isDark);
     this.runtime.invalidateShadows();
   }
 
@@ -1497,7 +1525,7 @@ export class HelixCryoSceneController {
   public zoomBy(deltaRadius: number): void {
     this.spherical.targetRadius = Math.max(
       9.5,
-      Math.min(46.0, this.spherical.targetRadius + deltaRadius),
+      Math.min(48.0, this.spherical.targetRadius + deltaRadius),
     );
   }
 
@@ -1511,12 +1539,24 @@ export class HelixCryoSceneController {
       this.setCameraPreset(next.cameraPreset);
     }
 
+    if (next.activityPhase !== this.directorState.phase) {
+      this.directorState = selectBiolabPhase(
+        this.directorState,
+        next.activityPhase,
+        next.activityAutoCycle,
+      );
+    }
+    if (next.activityAutoCycle !== this.directorState.autoCycle) {
+      this.directorState = toggleBiolabAutoCycle(this.directorState, next.activityAutoCycle);
+    }
+
     const mutKey = next.activeMutation
       ? `${next.activeMutation.resSeq}:${next.activeMutation.mutantAa}`
       : 'WT';
     const structKey = `${next.structure.targetId}|${mutKey}|${next.selectedResSeq ?? 'none'}`;
     if (structKey !== this.lastStructureKey) {
       this.rebuildProteinGeometry(next.structure, next.ribbonColorMode);
+      this.livingActors.syncPocketAnchors(next.structure);
       this.lastStructureKey = structKey;
       this.lastColorMode = next.ribbonColorMode;
       this.runtime.invalidateShadows();
@@ -1633,7 +1673,17 @@ export class HelixCryoSceneController {
 
     if (!this.state.isPaused) {
       this.updateWaterInstances(simTime);
+      const prevPhase = this.directorState.phase;
+      this.directorState = advanceBiolabDirector(this.directorState, effectiveDt);
+      if (this.directorState.phase !== prevPhase) {
+        this.callbacks.onActivityPhaseChange?.(this.directorState.phase);
+      }
     }
+    this.livingActors.update(
+      effectiveDt,
+      simTime,
+      evaluateBiolabChoreography(this.directorState),
+    );
 
     const nowMs = performance.now();
     if (nowMs - this.lastOverlayEmitMs >= 180) {
@@ -1824,6 +1874,7 @@ export class HelixCryoSceneController {
     disposeGroupChildren(this.proteinGroup);
     disposeGroupChildren(this.surfaceGroup);
     disposeGroupChildren(this.ligandGroup);
+    this.livingActors.dispose();
     this.registry.disposeAll();
     this.runtime.dispose();
   }

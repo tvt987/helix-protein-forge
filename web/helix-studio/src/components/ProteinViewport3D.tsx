@@ -1,5 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  BIOLAB_PHASES,
+  BiolabPhaseId,
+  getBiolabPhaseSpec,
+} from '../engines/biolabActivityDirector';
+import {
   ActiveMutationSpec,
   DockingResult,
   ProteinStructure,
@@ -75,6 +80,8 @@ export const ProteinViewport3D: React.FC<ProteinViewport3DProps> = ({
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>('POCKET');
   const [autoRotate, setAutoRotate] = useState<boolean>(true);
   const [measureMode, setMeasureMode] = useState<boolean>(false);
+  const [activityPhase, setActivityPhase] = useState<BiolabPhaseId>('CRYO_SCAN');
+  const [activityAutoCycle, setActivityAutoCycle] = useState<boolean>(true);
   const [shaderInspectorOpen, setShaderInspectorOpen] = useState<boolean>(false);
   const inspectorRef = useRef<{
     mountHud: (container: HTMLElement) => HTMLElement | null;
@@ -111,10 +118,15 @@ export const ProteinViewport3D: React.FC<ProteinViewport3DProps> = ({
           autoRotate,
           isPaused,
           measureMode,
+          activityPhase,
+          activityAutoCycle,
         },
         {
           onSelectResidue: (resSeq, isPocket) => {
             onSelectRef.current(resSeq, isPocket);
+          },
+          onActivityPhaseChange: (nextPhase) => {
+            setActivityPhase(nextPhase);
           },
           onHoverResidue: (res: ResidueNode | null) => {
             const box = hoverPillRef.current;
@@ -210,6 +222,8 @@ export const ProteinViewport3D: React.FC<ProteinViewport3DProps> = ({
       autoRotate,
       isPaused,
       measureMode,
+      activityPhase,
+      activityAutoCycle,
     });
   }, [
     structure,
@@ -224,6 +238,8 @@ export const ProteinViewport3D: React.FC<ProteinViewport3DProps> = ({
     autoRotate,
     isPaused,
     measureMode,
+    activityPhase,
+    activityAutoCycle,
   ]);
 
   useEffect(() => {
@@ -232,6 +248,8 @@ export const ProteinViewport3D: React.FC<ProteinViewport3DProps> = ({
       controllerRef.current?.resetCamera();
     }
   }, [cameraResetSeq]);
+
+  const activePhaseSpec = getBiolabPhaseSpec(activityPhase);
 
   const statusTone =
     docking.bindingState === 'NANOMOLAR_LOCK'
@@ -347,6 +365,79 @@ export const ProteinViewport3D: React.FC<ProteinViewport3DProps> = ({
           >
             SS
           </button>
+        </div>
+
+        {/* Cryo-EM Living Lab Sequence Bar (Wave 18 Interactive Activity Director) */}
+        <div className="hud-row-break">
+          <div
+            className="biolab-director-bar"
+            role="group"
+            aria-label={locale === 'vi' ? 'Chuỗi hoạt động phòng thí nghiệm Cryo-EM' : 'Cryo-EM Living Lab Sequence'}
+          >
+            <span className="director-brand mono">
+              <span
+                className="director-status-dot"
+                style={{ background: activePhaseSpec.accentHex }}
+                aria-hidden="true"
+              />
+              {locale === 'vi' ? 'CRYO-EM' : 'LAB SEQ'}
+            </span>
+            <div className="director-steps">
+              {BIOLAB_PHASES.map((spec) => {
+                const isSelected = activityPhase === spec.id;
+                return (
+                  <button
+                    key={spec.id}
+                    type="button"
+                    aria-pressed={isSelected}
+                    className={`director-step-btn ${isSelected ? 'active' : ''}`}
+                    onClick={() => {
+                      setActivityPhase(spec.id);
+                      setActivityAutoCycle(false);
+                    }}
+                  >
+                    <span className="director-step-num mono">{spec.stepCode}</span>
+                    <span>{locale === 'vi' ? spec.labelVi : spec.labelEn}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <button
+              type="button"
+              aria-pressed={activityAutoCycle}
+              className={`director-auto-btn mono ${activityAutoCycle ? 'active' : ''}`}
+              onClick={() => setActivityAutoCycle((prev) => !prev)}
+              title={
+                locale === 'vi'
+                  ? 'Tự động luân chuyển 4 giai đoạn Cryo-EM'
+                  : 'Auto-cycle all 4 Cryo-EM living lab phases'
+              }
+            >
+              <svg
+                className="director-cycle-svg"
+                width="11"
+                height="11"
+                viewBox="0 0 16 16"
+                fill="none"
+                aria-hidden="true"
+              >
+                <path
+                  d="M13.5 8a5.5 5.5 0 0 1-9.35 3.92M2.5 8a5.5 5.5 0 0 1 9.35-3.92"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                />
+                <path
+                  d="M12.2 2.2v2.6H9.6M3.8 13.8v-2.6h2.6"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+              <span>{locale === 'vi' ? 'Tự Động' : 'Auto'}</span>
+            </button>
+          </div>
         </div>
       </div>
 
