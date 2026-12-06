@@ -75,6 +75,14 @@ export const ProteinViewport3D: React.FC<ProteinViewport3DProps> = ({
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>('POCKET');
   const [autoRotate, setAutoRotate] = useState<boolean>(true);
   const [measureMode, setMeasureMode] = useState<boolean>(false);
+  const [shaderInspectorOpen, setShaderInspectorOpen] = useState<boolean>(false);
+  const inspectorRef = useRef<{
+    mountHud: (container: HTMLElement) => HTMLElement | null;
+    unmountHud: () => void;
+    apply: () => boolean;
+    dispose: () => void;
+    recordFrame: (cpuWorkMs: number) => unknown;
+  } | null>(null);
 
   const onSelectRef = useRef(onSelectResidue);
   onSelectRef.current = onSelectResidue;
@@ -122,6 +130,10 @@ export const ProteinViewport3D: React.FC<ProteinViewport3DProps> = ({
             subEl.textContent = `${res.secondaryStructure} | pLDDT ${res.plddt.toFixed(1)} | phi ${res.phi.toFixed(0)} psi ${res.psi.toFixed(0)}${res.pocketLabel ? ` | ${res.pocketLabel}` : ''}`;
           },
           onHudMetrics: (fps, cpuWorkMs, tier) => {
+            if (inspectorRef.current) {
+              inspectorRef.current.apply();
+              inspectorRef.current.recordFrame(cpuWorkMs);
+            }
             if (!fpsPillRef.current) return;
             const tag = tier === 'balanced-swiftshader' ? 'SW' : 'GPU';
             const nextText = `${Math.min(60, fps)} FPS · ${cpuWorkMs.toFixed(1)}ms | ${tag}`;
@@ -175,6 +187,8 @@ export const ProteinViewport3D: React.FC<ProteinViewport3DProps> = ({
     }
 
     return () => {
+      inspectorRef.current?.dispose();
+      inspectorRef.current = null;
       ctrl?.dispose();
       controllerRef.current = null;
     };
@@ -447,6 +461,36 @@ export const ProteinViewport3D: React.FC<ProteinViewport3DProps> = ({
         </button>
         <button type="button" className="hud-action-btn" onClick={onResetCamera}>
           {locale === 'vi' ? 'Đặt Lại' : 'Reset'}
+        </button>
+        <button
+          type="button"
+          className={`hud-action-btn mono ${shaderInspectorOpen ? 'active' : ''}`}
+          onClick={async () => {
+            const ctrl = controllerRef.current;
+            const host = canvasHostRef.current?.parentElement;
+            if (!ctrl || !host) return;
+            if (!inspectorRef.current) {
+              const mod = await import('../tools/liveShaderMaterialInspector');
+              const handles = ctrl.getInspectorHandles();
+              inspectorRef.current = new mod.LiveShaderMaterialInspector({
+                scene: handles.scene,
+                renderer: handles.renderer,
+                sunLight: handles.sunLight,
+                hudOffsetBottomPx: 52,
+              });
+            }
+            const inst = inspectorRef.current;
+            if (!inst) return;
+            if (shaderInspectorOpen) {
+              inst.unmountHud();
+              setShaderInspectorOpen(false);
+            } else {
+              inst.mountHud(host);
+              setShaderInspectorOpen(true);
+            }
+          }}
+        >
+          Shader
         </button>
       </div>
     </div>

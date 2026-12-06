@@ -1058,3 +1058,27 @@ def test_titrated_charge_henderson_hasselbalch_bounds() -> None:
     assert residue_titrated_charge("H", 5.0) > residue_titrated_charge("H", 8.0)
     assert residue_titrated_charge("A", 7.4) == 0.0
 
+
+def test_per_residue_3d_euclidean_hbonds_distinct_and_mutation_responsive() -> None:
+    wt = evaluate_docking("egfr-kinase", "osimertinib")
+    by_seq = {h["residueSeq"]: h for h in wt["hbonds"]}
+    assert {790, 793, 745}.issubset(by_seq.keys())
+
+    dists = [round(by_seq[s]["distance"], 2) for s in (790, 793, 745)]
+    energies = [round(by_seq[s]["energyKcalMol"], 2) for s in (790, 793, 745)]
+    assert len(set(dists)) == 3
+    assert len(set(energies)) == 3
+    for s in (790, 793, 745):
+        hb = by_seq[s]
+        euclid = _dist(hb["startPos"], hb["endPos"])
+        assert hb["distance"] == pytest.approx(euclid, abs=1e-3)
+        assert 2.50 <= hb["distance"] <= 3.30
+        assert -2.75 <= hb["energyKcalMol"] <= -1.50
+
+    l858r = evaluate_docking("egfr-kinase", "osimertinib", mutation_res_seq=858, mutant_aa="R")
+    c795s = evaluate_docking("egfr-kinase", "osimertinib", mutation_res_seq=795, mutant_aa="S")
+    by_l858r = {h["residueSeq"]: h for h in l858r["hbonds"]}
+    by_c795s = {h["residueSeq"]: h for h in c795s["hbonds"]}
+    assert by_l858r[790]["distance"] != by_seq[790]["distance"]
+    assert by_c795s[795]["distance"] != by_seq[795]["distance"]
+

@@ -69,10 +69,10 @@ const CAMERA_PRESETS: Record<
   CameraPreset,
   { theta: number; phi: number; radius: number; targetY: number }
 > = {
-  POCKET: { theta: 0.62, phi: 1.16, radius: 29.8, targetY: -1.6 },
-  FULL_RIBBON: { theta: 0.9, phi: 1.14, radius: 34.5, targetY: -1.8 },
-  CUTAWAY_MACRO: { theta: 0.42, phi: 1.28, radius: 14.5, targetY: 0.0 },
-  TOP: { theta: 0.08, phi: 0.28, radius: 28.5, targetY: -0.4 },
+  POCKET: { theta: 0.62, phi: 1.16, radius: 33.4, targetY: -0.9 },
+  FULL_RIBBON: { theta: 0.9, phi: 1.14, radius: 37.8, targetY: -1.0 },
+  CUTAWAY_MACRO: { theta: 0.42, phi: 1.28, radius: 15.2, targetY: 0.0 },
+  TOP: { theta: 0.08, phi: 0.28, radius: 30.5, targetY: -0.4 },
 };
 
 const CPK_HEX: Record<string, number> = {
@@ -556,6 +556,9 @@ export class HelixCryoSceneController {
   private dragging = false;
   private pointerDownPos = { x: 0, y: 0 };
   private lastPointerPos = { x: 0, y: 0 };
+  private lastHoverRaycastMs = 0;
+  private lastHoveredResSeq: number | null = null;
+  private cachedCanvasRect: DOMRect | null = null;
   private lastOverlayEmitMs = 0;
   private viewportW = 1024;
   private viewportH = 640;
@@ -593,6 +596,7 @@ export class HelixCryoSceneController {
       onResize: (rw, rh) => {
         this.viewportW = rw;
         this.viewportH = rh;
+        this.cachedCanvasRect = null;
       },
       onHudMetrics: (fps, cpuWorkMs, tier) => {
         this.callbacks.onHudMetrics(fps, cpuWorkMs, tier);
@@ -736,22 +740,24 @@ export class HelixCryoSceneController {
         color: 0xffffff,
         map: cpkCeramicPbr.map,
         normalMap: cpkCeramicPbr.normalMap,
-        normalScale: new THREE.Vector2(0.16, 0.16),
+        normalScale: new THREE.Vector2(0.18, 0.18),
         roughnessMap: cpkCeramicPbr.roughnessMap,
         metalnessMap: cpkCeramicPbr.metalnessMap,
-        roughness: 0.2,
-        metalness: 0.28,
+        roughness: 0.12,
+        metalness: 0.34,
       }),
     );
     this.cpkAtomMat.userData.sharedMat = true;
 
     this.ligandBondMat = this.registry.track(
       new THREE.MeshStandardMaterial({
-        color: 0x475569,
+        color: 0x1e293b,
         map: titaniumPbr.map,
+        normalMap: titaniumPbr.normalMap,
+        normalScale: new THREE.Vector2(0.16, 0.16),
         roughnessMap: titaniumPbr.roughnessMap,
-        roughness: 0.3,
-        metalness: 0.52,
+        roughness: 0.14,
+        metalness: 0.68,
       }),
     );
     this.ligandBondMat.userData.sharedMat = true;
@@ -822,6 +828,18 @@ export class HelixCryoSceneController {
     this.syncStateToScene(initialState);
     this.attachPointerListeners();
     this.runtime.start(this.onFrame);
+  }
+
+  public getInspectorHandles(): {
+    scene: THREE.Scene;
+    renderer: THREE.WebGLRenderer;
+    sunLight: THREE.DirectionalLight;
+  } {
+    return {
+      scene: this.scene,
+      renderer: this.runtime.renderer,
+      sunLight: this.keyLight,
+    };
   }
 
   private createStudioCycloramaMaterial(): THREE.ShaderMaterial {
@@ -999,9 +1017,22 @@ export class HelixCryoSceneController {
     }
     this.stageGroup.add(scaleBarGroup);
 
-    // 9. 3D Crystallographic Coordinate Triad (a, b, c) bolted onto Stage Flange
+    // 9. 3D Crystallographic Coordinate Triad (a, b, c) elevated on Titanium Bezel Stanchion (+36 px clear of BL HUD!)
+    const stanchionX = -12.6;
+    const stanchionZ = 10.2;
+    const stanchionFlangeGeo = this.registry.track(new THREE.CylinderGeometry(0.42, 0.52, 0.24, 16));
+    const stanchionFlange = new THREE.Mesh(stanchionFlangeGeo, sapphireMat);
+    stanchionFlange.position.set(stanchionX, stageY + 0.52, stanchionZ);
+    this.stageGroup.add(stanchionFlange);
+
+    const stanchionPostGeo = this.registry.track(new THREE.CylinderGeometry(0.11, 0.14, 3.65, 14));
+    const stanchionPost = new THREE.Mesh(stanchionPostGeo, titaniumMat);
+    stanchionPost.position.set(stanchionX, stageY + 2.42, stanchionZ);
+    stanchionPost.castShadow = true;
+    this.stageGroup.add(stanchionPost);
+
     const triad = new THREE.Group();
-    triad.position.set(-12.2, stageY + 0.65, 9.6);
+    triad.position.set(stanchionX, stageY + 4.32, stanchionZ);
     const axisSpecs: Array<{ dir: THREE.Vector3; hex: number }> = [
       { dir: new THREE.Vector3(1, 0, 0), hex: 0xe11d48 },
       { dir: new THREE.Vector3(0, 1, 0), hex: 0x059669 },
@@ -1288,18 +1319,29 @@ export class HelixCryoSceneController {
     if (atomInst.instanceColor) atomInst.instanceColor.needsUpdate = true;
     this.ligandGroup.add(atomInst);
 
-    // 2. Covalent Bond Cylinders (1 InstancedMesh covering single, double, triple bonds!)
+    // 2. Covalent Bond Cylinders (1 InstancedMesh covering single, double, triple bonds with true perpendicular separation!)
     const bondInstances: Array<{ a: THREE.Vector3; b: THREE.Vector3; radius: number }> = [];
-    const offsetVec = new THREE.Vector3(0, 0, 0.095);
+    const bondDirTmp = new THREE.Vector3();
+    const refAxisZ = new THREE.Vector3(0, 0, 1);
+    const refAxisX = new THREE.Vector3(1, 0, 0);
+    const perpA = new THREE.Vector3();
+    const perpB = new THREE.Vector3();
     for (const [i, j, order] of docking.ligandBonds) {
       const a = atomVectors[i];
       const b = atomVectors[j];
       if (!a || !b) continue;
       if (order >= 2) {
-        bondInstances.push({ a: a.clone().add(offsetVec), b: b.clone().add(offsetVec), radius: 0.068 });
-        bondInstances.push({ a: a.clone().sub(offsetVec), b: b.clone().sub(offsetVec), radius: 0.068 });
+        bondDirTmp.subVectors(b, a).normalize();
+        const ref = Math.abs(bondDirTmp.z) < 0.85 ? refAxisZ : refAxisX;
+        perpA.crossVectors(bondDirTmp, ref).normalize().multiplyScalar(0.102);
+        bondInstances.push({ a: a.clone().add(perpA), b: b.clone().add(perpA), radius: 0.068 });
+        bondInstances.push({ a: a.clone().sub(perpA), b: b.clone().sub(perpA), radius: 0.068 });
+        if (order >= 3) {
+          perpB.crossVectors(bondDirTmp, perpA).normalize().multiplyScalar(0.102);
+          bondInstances.push({ a: a.clone().add(perpB), b: b.clone().add(perpB), radius: 0.062 });
+        }
       } else {
-        bondInstances.push({ a, b, radius: 0.105 });
+        bondInstances.push({ a, b, radius: 0.108 });
       }
     }
 
@@ -1455,7 +1497,7 @@ export class HelixCryoSceneController {
   public zoomBy(deltaRadius: number): void {
     this.spherical.targetRadius = Math.max(
       9.5,
-      Math.min(40.0, this.spherical.targetRadius + deltaRadius),
+      Math.min(46.0, this.spherical.targetRadius + deltaRadius),
     );
   }
 
@@ -1561,7 +1603,14 @@ export class HelixCryoSceneController {
     updateMolecularElectrostaticSurfaceUniforms(this.surfaceMat, simTime, {
       cutEnabled: this.state.surfaceMode === 'CUTAWAY',
       cutRadius: this.state.cameraPreset === 'CUTAWAY_MACRO' ? 7.6 : 6.9,
-      opacity: this.state.surfaceMode === 'FULL_SAS' ? 0.64 : 0.44,
+      opacity:
+        this.state.surfaceMode === 'FULL_SAS'
+          ? isDark
+            ? 0.64
+            : 0.72
+          : isDark
+            ? 0.48
+            : 0.60,
       darkMode: isDark,
     });
 
@@ -1625,8 +1674,20 @@ export class HelixCryoSceneController {
     return null;
   }
 
+  private readonly onScrollInvalidateRect = (): void => {
+    this.cachedCanvasRect = null;
+  };
+
+  private getCanvasRect(): DOMRect {
+    if (!this.cachedCanvasRect) {
+      this.cachedCanvasRect = this.runtime.renderer.domElement.getBoundingClientRect();
+    }
+    return this.cachedCanvasRect;
+  }
+
   private readonly onPointerDown = (e: PointerEvent): void => {
     this.dragging = true;
+    this.cachedCanvasRect = null;
     this.pointerDownPos = { x: e.clientX, y: e.clientY };
     this.lastPointerPos = { x: e.clientX, y: e.clientY };
   };
@@ -1645,13 +1706,25 @@ export class HelixCryoSceneController {
       return;
     }
 
-    const rect = dom.getBoundingClientRect();
+    const now = performance.now();
+    if (now - this.lastHoverRaycastMs < 46) {
+      return;
+    }
+    this.lastHoverRaycastMs = now;
+
+    const rect = this.getCanvasRect();
     if (
       e.clientX < rect.left ||
       e.clientX > rect.right ||
       e.clientY < rect.top ||
       e.clientY > rect.bottom
     ) {
+      if (this.lastHoveredResSeq !== null) {
+        this.lastHoveredResSeq = null;
+        this.hoveredCalloutId = null;
+        this.callbacks.onHoverResidue(null);
+        dom.style.cursor = 'grab';
+      }
       return;
     }
 
@@ -1665,17 +1738,23 @@ export class HelixCryoSceneController {
     if (hits.length > 0) {
       const resolved = this.resolveHitResidue(hits[0]);
       if (resolved) {
-        this.hoveredCalloutId = `res-${resolved.resSeq}`;
-        const res =
-          this.state.structure.residues.find((r) => r.resSeq === resolved.resSeq) ?? null;
-        this.callbacks.onHoverResidue(res);
-        dom.style.cursor = 'pointer';
+        if (this.lastHoveredResSeq !== resolved.resSeq) {
+          this.lastHoveredResSeq = resolved.resSeq;
+          this.hoveredCalloutId = `res-${resolved.resSeq}`;
+          const res =
+            this.state.structure.residues.find((r) => r.resSeq === resolved.resSeq) ?? null;
+          this.callbacks.onHoverResidue(res);
+          dom.style.cursor = 'pointer';
+        }
         return;
       }
     }
-    this.hoveredCalloutId = null;
-    this.callbacks.onHoverResidue(null);
-    dom.style.cursor = 'grab';
+    if (this.lastHoveredResSeq !== null) {
+      this.lastHoveredResSeq = null;
+      this.hoveredCalloutId = null;
+      this.callbacks.onHoverResidue(null);
+      dom.style.cursor = 'grab';
+    }
   };
 
   private readonly onPointerUp = (e: PointerEvent): void => {
@@ -1687,8 +1766,7 @@ export class HelixCryoSceneController {
     );
     if (moved >= 6) return;
 
-    const dom = this.runtime.renderer.domElement;
-    const rect = dom.getBoundingClientRect();
+    const rect = this.getCanvasRect();
     const ndc = this.runtime.scratch.vec2A;
     ndc.x = ((e.clientX - rect.left) / Math.max(rect.width, 1)) * 2 - 1;
     ndc.y = -((e.clientY - rect.top) / Math.max(rect.height, 1)) * 2 + 1;
@@ -1726,8 +1804,9 @@ export class HelixCryoSceneController {
   private attachPointerListeners(): void {
     const dom = this.runtime.renderer.domElement;
     dom.addEventListener('pointerdown', this.onPointerDown);
-    window.addEventListener('pointermove', this.onPointerMove);
-    window.addEventListener('pointerup', this.onPointerUp);
+    window.addEventListener('pointermove', this.onPointerMove, { passive: true });
+    window.addEventListener('pointerup', this.onPointerUp, { passive: true });
+    window.addEventListener('scroll', this.onScrollInvalidateRect, { passive: true });
     dom.addEventListener('wheel', this.onWheel, { passive: false });
   }
 
@@ -1739,6 +1818,7 @@ export class HelixCryoSceneController {
     dom.removeEventListener('pointerdown', this.onPointerDown);
     window.removeEventListener('pointermove', this.onPointerMove);
     window.removeEventListener('pointerup', this.onPointerUp);
+    window.removeEventListener('scroll', this.onScrollInvalidateRect);
     dom.removeEventListener('wheel', this.onWheel);
 
     disposeGroupChildren(this.proteinGroup);

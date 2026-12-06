@@ -1037,5 +1037,105 @@ describe("Wave 11 Shared Golden Vectors Parity (tests/golden_vectors.json <-> Fa
     expect(residueTitratedCharge("H", 5.0)).toBeGreaterThan(residueTitratedCharge("H", 8.0));
     expect(residueTitratedCharge("A", 7.4)).toBe(0);
   });
+
+  it("computes distinct true 3D Euclidean donor-acceptor H-bond distances and Vina angular energies across Thr790, Met793, and Lys745 that respond dynamically to sliders and T790M/L858R/C795S", () => {
+    const wt = evaluateDocking({ targetId: "egfr-kinase", ligandId: "osimertinib" });
+    const byRes = (d: ReturnType<typeof evaluateDocking>, seq: number) =>
+      d.hbonds.find((h) => h.residueSeq === seq);
+
+    const hb790 = byRes(wt, 790);
+    const hb793 = byRes(wt, 793);
+    const hb745 = byRes(wt, 745);
+    expect(hb790).toBeDefined();
+    expect(hb793).toBeDefined();
+    expect(hb745).toBeDefined();
+
+    // Exact 3D Euclidean norm identity between startPos (ligand polar atom) and endPos (protein heteroatom)
+    for (const hb of [hb790!, hb793!, hb745!]) {
+      const euclid = dist3d(hb.startPos, hb.endPos);
+      expect(hb.distance).toBeCloseTo(euclid, 3);
+      expect(hb.distance).toBeGreaterThanOrEqual(2.5);
+      expect(hb.distance).toBeLessThanOrEqual(3.3);
+      expect(hb.energyKcalMol).toBeLessThanOrEqual(-1.5);
+      expect(hb.energyKcalMol).toBeGreaterThanOrEqual(-2.75);
+      expect(hb.donorAcceptorAngleDeg).toBeGreaterThanOrEqual(110);
+      expect(hb.donorAcceptorAngleDeg).toBeLessThanOrEqual(180);
+    }
+
+    // All 3 key residues MUST have distinct Angstrom distances AND distinct kcal/mol energies (even at 2 decimals!)
+    const distSet = new Set([hb790!.distance.toFixed(2), hb793!.distance.toFixed(2), hb745!.distance.toFixed(2)]);
+    const energySet = new Set([
+      hb790!.energyKcalMol.toFixed(2),
+      hb793!.energyKcalMol.toFixed(2),
+      hb745!.energyKcalMol.toFixed(2),
+    ]);
+    expect(distSet.size).toBe(3);
+    expect(energySet.size).toBe(3);
+
+    // Dynamic response to Offset X, Offset Z, and Torsion sliders
+    const shiftedX = evaluateDocking({ targetId: "egfr-kinase", ligandId: "osimertinib", offsetX: 0.35 });
+    const shiftedZ = evaluateDocking({ targetId: "egfr-kinase", ligandId: "osimertinib", offsetZ: 0.45 });
+    const twisted = evaluateDocking({ targetId: "egfr-kinase", ligandId: "osimertinib", torsionDeg: 24 });
+    expect(byRes(shiftedX, 790)!.distance).not.toBeCloseTo(hb790!.distance, 2);
+    expect(byRes(shiftedX, 793)!.distance).not.toBeCloseTo(hb793!.distance, 2);
+    expect(byRes(shiftedZ, 745)!.distance).not.toBeCloseTo(hb745!.distance, 2);
+    expect(byRes(twisted, 793)!.energyKcalMol).not.toBeCloseTo(hb793!.energyKcalMol, 2);
+
+    // Dynamic response to T790M, L858R, and C795S clinical mutations
+    const mutT790M = evaluateDocking({
+      targetId: "egfr-kinase",
+      ligandId: "osimertinib",
+      mutationResSeq: 790,
+      mutantAa: "M",
+    });
+    const mutL858R = evaluateDocking({
+      targetId: "egfr-kinase",
+      ligandId: "osimertinib",
+      mutationResSeq: 858,
+      mutantAa: "R",
+    });
+    const mutC795S = evaluateDocking({
+      targetId: "egfr-kinase",
+      ligandId: "osimertinib",
+      mutationResSeq: 795,
+      mutantAa: "S",
+    });
+
+    // T790M breaks gatekeeper H-bond via steric clash AND shifts Met793/Lys745 pocket coordinates
+    expect(byRes(mutT790M, 790)).toBeUndefined();
+    expect(byRes(mutT790M, 793)!.distance).not.toBeCloseTo(hb793!.distance, 2);
+    expect(byRes(mutT790M, 745)!.distance).not.toBeCloseTo(hb745!.distance, 2);
+
+    // L858R & C795S dynamically shift allosteric donor-acceptor distances & Vina energies
+    expect(byRes(mutL858R, 790)!.distance).not.toBeCloseTo(hb790!.distance, 2);
+    expect(byRes(mutL858R, 793)!.distance).not.toBeCloseTo(hb793!.distance, 2);
+    expect(byRes(mutC795S, 790)!.distance).not.toBeCloseTo(hb790!.distance, 2);
+    expect(byRes(mutC795S, 795)!.distance).not.toBeCloseTo(byRes(wt, 795)!.distance, 2);
+  });
+
+  it("verifies signed deterministic replay codec round-trip and tamper rejection", async () => {
+    const { encodeReplayToken, decodeAndVerifyReplayToken } = await import(
+      "../tools/deterministicReplayCodec"
+    );
+    const { token } = await encodeReplayToken({
+      appId: "helix-protein-forge",
+      seed: 42,
+      stepCount: 1,
+      params: {
+        targetId: "egfr-kinase",
+        ligandId: "osimertinib",
+        offsetX: 0.25,
+        torsionDeg: 18,
+      },
+    });
+    const ok = await decodeAndVerifyReplayToken(token);
+    expect(ok.valid).toBe(true);
+    expect(ok.payload?.appId).toBe("helix-protein-forge");
+    expect(ok.payload?.params.offsetX).toBe(0.25);
+
+    const tampered = token.slice(0, -2) + (token.endsWith("AA") ? "BB" : "AA");
+    const bad = await decodeAndVerifyReplayToken(tampered);
+    expect(bad.valid).toBe(false);
+  });
 });
 

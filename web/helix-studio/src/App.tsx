@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, startTransition, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import {
   ActiveMutationSpec,
   AdmetInput,
@@ -85,6 +85,14 @@ export const App: React.FC = () => {
   const [selectedResSeq, setSelectedResSeq] = useState<number>(790);
   const [mutantAa, setMutantAa] = useState<string>('M');
   const [activeMutation, setActiveMutation] = useState<ActiveMutationSpec | null>(null);
+  const [replayCopied, setReplayCopied] = useState<boolean>(false);
+
+  const deferredOffsetX = useDeferredValue(offsetX);
+  const deferredOffsetY = useDeferredValue(offsetY);
+  const deferredOffsetZ = useDeferredValue(offsetZ);
+  const deferredTorsion = useDeferredValue(torsionDeg);
+  const deferredTempK = useDeferredValue(temperatureK);
+  const deferredPh = useDeferredValue(ph);
 
   const [admetInput, setAdmetInput] = useState<AdmetInput>(() => {
     const lig = LIGANDS_SPEC.osimertinib;
@@ -131,6 +139,46 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
+  useEffect(() => {
+    window.dispatchEvent(
+      new CustomEvent('tvt:pause-bg-webgl', { detail: { paused: showShortcuts } }),
+    );
+  }, [showShortcuts]);
+
+  useEffect(() => {
+    const search = window.location.search;
+    if (!search.includes('replay=')) return;
+    const token = new URLSearchParams(search).get('replay');
+    if (!token) return;
+    let cancelled = false;
+    void import('./tools/deterministicReplayCodec').then(async (mod) => {
+      const res = await mod.decodeAndVerifyReplayToken(token);
+      if (cancelled || !res.valid || !res.payload || res.payload.appId !== 'helix-protein-forge') {
+        return;
+      }
+      const p = res.payload.params;
+      startTransition(() => {
+        if (typeof p.targetId === 'string') setTargetId(p.targetId);
+        if (typeof p.ligandId === 'string' && LIGANDS_SPEC[p.ligandId]) setLigandId(p.ligandId);
+        if (typeof p.offsetX === 'number') setOffsetX(p.offsetX);
+        if (typeof p.offsetZ === 'number') setOffsetZ(p.offsetZ);
+        if (typeof p.torsionDeg === 'number') setTorsionDeg(p.torsionDeg);
+        if (typeof p.ph === 'number') setPh(p.ph);
+        if (typeof p.temperatureK === 'number') setTemperatureK(p.temperatureK);
+        if (typeof p.mutResSeq === 'number' && typeof p.mutAa === 'string' && p.mutAa.length === 1) {
+          setSelectedResSeq(p.mutResSeq);
+          setMutantAa(p.mutAa);
+          setActiveMutation({ resSeq: p.mutResSeq, mutantAa: p.mutAa });
+        } else {
+          setActiveMutation(null);
+        }
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const t = TRANSLATIONS[locale];
   const baseStructure = useMemo(() => generateProteinStructure(targetId), [targetId]);
   const liveStructure = useMemo(
@@ -144,16 +192,26 @@ export const App: React.FC = () => {
     () => ({
       targetId,
       ligandId,
-      offsetX,
-      offsetY,
-      offsetZ,
-      torsionDeg,
-      temperatureK,
-      ph,
+      offsetX: deferredOffsetX,
+      offsetY: deferredOffsetY,
+      offsetZ: deferredOffsetZ,
+      torsionDeg: deferredTorsion,
+      temperatureK: deferredTempK,
+      ph: deferredPh,
       mutationResSeq: activeMutation?.resSeq ?? null,
       mutantAa: activeMutation?.mutantAa ?? null,
     }),
-    [targetId, ligandId, offsetX, offsetY, offsetZ, torsionDeg, temperatureK, ph, activeMutation],
+    [
+      targetId,
+      ligandId,
+      deferredOffsetX,
+      deferredOffsetY,
+      deferredOffsetZ,
+      deferredTorsion,
+      deferredTempK,
+      deferredPh,
+      activeMutation,
+    ],
   );
 
   const docking = useMemo(() => evaluateDocking(dockingParams), [dockingParams]);
@@ -252,6 +310,33 @@ export const App: React.FC = () => {
       setOffsetZ(4.2);
       setTorsionDeg(0);
     }
+  };
+
+  const handleShareReplay = async () => {
+    const mod = await import('./tools/deterministicReplayCodec');
+    const { token } = await mod.encodeReplayToken({
+      appId: 'helix-protein-forge',
+      seed: 42,
+      stepCount: 1,
+      params: {
+        targetId,
+        ligandId,
+        offsetX,
+        offsetZ,
+        torsionDeg,
+        ph,
+        temperatureK,
+        mutResSeq: activeMutation?.resSeq ?? 0,
+        mutAa: activeMutation?.mutantAa ?? '',
+      },
+    });
+    const nextUrl = `${window.location.pathname}?replay=${encodeURIComponent(token)}`;
+    window.history.replaceState(null, '', nextUrl);
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(window.location.href).catch(() => undefined);
+    }
+    setReplayCopied(true);
+    window.setTimeout(() => setReplayCopied(false), 1600);
   };
 
   const handleQuickPdbExport = () => {
@@ -354,6 +439,13 @@ export const App: React.FC = () => {
         </div>
 
         <div className="masthead-right">
+          <button
+            type="button"
+            className="masthead-btn mono"
+            onClick={() => void handleShareReplay()}
+          >
+            {replayCopied ? 'COPIED' : 'REPLAY'}
+          </button>
           <button type="button" className="masthead-btn mono" onClick={handleQuickPdbExport}>
             .PDB
           </button>

@@ -180,6 +180,7 @@ export interface HydrogenBond {
   residueLabel: string;
   distance: number;
   energyKcalMol: number;
+  donorAcceptorAngleDeg?: number;
   startPos: Vec3;
   endPos: Vec3;
 }
@@ -1471,6 +1472,119 @@ function transformLigandAtoms(
   });
 }
 
+// Residue-specific 3D polar donor/acceptor heteroatom rotamer offsets [deltaInward, deltaU, deltaV] (Angstroms)
+const STEREO_HBOND_OFFSETS: Record<string, Tuple3> = {
+  M: [0.12, 0.05, -0.04],
+  K: [-0.06, 0.14, 0.08],
+  T: [-0.16, -0.15, 0.11],
+  D: [-0.22, 0.12, -0.09],
+  E: [-0.13, -0.12, 0.08],
+  C: [-0.31, -0.11, 0.08],
+  S: [-0.48, 0.09, -0.06],
+  H: [0.06, 0.12, -0.07],
+  Y: [-0.09, -0.11, 0.09],
+  R: [0.08, -0.1, 0.07],
+  N: [-0.14, 0.1, 0.06],
+  Q: [-0.15, -0.1, 0.06],
+  W: [-0.08, 0.11, -0.05],
+};
+
+// Residue-specific Vina H-bond optimal donor-acceptor distance d0 (A) and intrinsic well depth E0 (kcal/mol)
+const STEREO_HBOND_PARAMS: Record<string, [number, number]> = {
+  M: [2.71, -2.72],
+  K: [2.85, -2.58],
+  T: [2.95, -2.36],
+  D: [2.99, -2.24],
+  E: [2.93, -2.38],
+  C: [3.11, -1.96],
+  S: [2.91, -2.28],
+  H: [2.86, -2.48],
+  Y: [2.89, -2.42],
+  R: [2.84, -2.54],
+  N: [2.92, -2.32],
+  Q: [2.93, -2.3],
+  W: [2.94, -2.26],
+};
+
+interface PocketAllosteryContext {
+  mutResSeq: number;
+  mutOrigin: Tuple3;
+  radialAmp: number;
+  shearAmp: number;
+}
+
+function vDot(a: Tuple3, b: Tuple3): number {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+function resolvePocketDonorAcceptorPos(
+  res: ResidueNode,
+  allostery: PocketAllosteryContext | null,
+): Tuple3 {
+  const tip: Tuple3 = [res.sidechainX, res.sidechainY, res.sidechainZ];
+  const ca: Tuple3 = [res.x, res.y, res.z];
+  const stem: Tuple3 = [tip[0] - ca[0], tip[1] - ca[1], tip[2] - ca[2]];
+  const [uAxis, vAxis] = localFrame(stem);
+  const inward = vUnit([-tip[0], -tip[1], -tip[2]]);
+  const [dIn, dU, dV] = STEREO_HBOND_OFFSETS[res.aa] ?? [-0.1, 0.06, 0.04];
+
+  let px = tip[0] + inward[0] * dIn + uAxis[0] * dU + vAxis[0] * dV;
+  let py = tip[1] + inward[1] * dIn + uAxis[1] * dU + vAxis[1] * dV;
+  let pz = tip[2] + inward[2] * dIn + uAxis[2] * dU + vAxis[2] * dV;
+
+  if (allostery && res.resSeq !== allostery.mutResSeq) {
+    const rel: Tuple3 = [
+      px - allostery.mutOrigin[0],
+      py - allostery.mutOrigin[1],
+      pz - allostery.mutOrigin[2],
+    ];
+    const distMut = Math.max(2.0, vNorm(rel));
+    const dirMut = vUnit(rel);
+    const decay = Math.exp(-distMut / 13.5);
+    px += (dirMut[0] * allostery.radialAmp + uAxis[0] * allostery.shearAmp) * decay;
+    py += (dirMut[1] * allostery.radialAmp + uAxis[1] * allostery.shearAmp) * decay;
+    pz += (dirMut[2] * allostery.radialAmp + uAxis[2] * allostery.shearAmp) * decay;
+  }
+
+  return [r(px, 3), r(py, 3), r(pz, 3)];
+}
+
+function evaluateVinaAngularHBond(
+  latom: LigandAtomSpec,
+  ligSubstituentDir: Tuple3,
+  res: ResidueNode,
+  daPos: Tuple3,
+  ph: number,
+): { distance: number; energyKcalMol: number; angleDeg: number } {
+  const lpos: Tuple3 = [latom.x, latom.y, latom.z];
+  const dEuclid = vDist(lpos, daPos);
+  const bridgeVec: Tuple3 = [daPos[0] - lpos[0], daPos[1] - lpos[1], daPos[2] - lpos[2]];
+  const uBridge = vUnit(bridgeVec);
+  const uProt = vUnit([
+    -daPos[0] + 0.14 * (daPos[0] - res.x),
+    -daPos[1] + 0.14 * (daPos[1] - res.y),
+    -daPos[2] + 0.14 * (daPos[2] - res.z),
+  ]);
+
+  const cProt = Math.max(0.0, Math.min(1.0, -vDot(uProt, uBridge)));
+  const cLig = Math.max(0.0, Math.min(1.0, vDot(ligSubstituentDir, uBridge)));
+  const angleDeg = 90.0 + 90.0 * (0.55 * cProt + 0.45 * cLig);
+  const angularFactor = (0.62 + 0.38 * cProt * cProt) * (0.68 + 0.32 * cLig * cLig);
+
+  const [d0, e0Base] = STEREO_HBOND_PARAMS[res.aa] ?? [2.88, -2.35];
+  const elemBias = latom.element === "O" ? -0.05 : latom.element === "S" ? 0.08 : 0.0;
+  const e0 = e0Base + elemBias;
+  const distFactor = Math.exp(-(((dEuclid - d0) / 0.58) ** 2));
+  const phFactor = phIonizationFactor(res.aa, ph);
+  const energy = e0 * distFactor * angularFactor * phFactor;
+
+  return {
+    distance: r(dEuclid, 3),
+    energyKcalMol: r(energy, 3),
+    angleDeg: r(angleDeg, 1),
+  };
+}
+
 export function deltaGToKdNm(
   deltaGKcal: number,
   temperatureK = T_STD_K,
@@ -1505,6 +1619,7 @@ export function evaluateDocking(params: DockingParams): DockingResult {
   const structure = generateProteinStructure(targetId);
   let resistancePenalty = 0.0;
   let activeMutationCode: string | null = null;
+  let allosteryCtx: PocketAllosteryContext | null = null;
   if (mutationResSeq !== null && mutationResSeq !== undefined && mutantAa) {
     const mutCode = mutantAa.trim().toUpperCase();
     if (AMINO_ACIDS[mutCode]) {
@@ -1515,8 +1630,11 @@ export function evaluateDocking(params: DockingParams): DockingResult {
         const mutProps = AMINO_ACIDS[mutCode];
         const wtProps = AMINO_ACIDS[mutScan.wildTypeAa];
         const volDiff = mutProps.volume - wtProps.volume;
+        const chargeDiff = mutProps.charge - wtProps.charge;
+        const hydroDiff = mutProps.hydropathy - wtProps.hydropathy;
         for (const res of structure.residues) {
           if (res.resSeq === mutationResSeq) {
+            const mutOrigin: Tuple3 = [res.sidechainX, res.sidechainY, res.sidechainZ];
             res.aa = mutProps.code1;
             res.code3 = mutProps.code3;
             res.name = mutProps.name;
@@ -1535,6 +1653,12 @@ export function evaluateDocking(params: DockingParams): DockingResult {
                 res.sidechainZ = r(res.sidechainZ * scale, 3);
               }
             }
+            allosteryCtx = {
+              mutResSeq: mutationResSeq,
+              mutOrigin,
+              radialAmp: (volDiff / 120.0) * 0.44 + chargeDiff * 0.28 + (hydroDiff / 18.0) * 0.16,
+              shearAmp: (volDiff / 180.0) * 0.18 - chargeDiff * 0.14 + (hydroDiff / 24.0) * 0.22,
+            };
             break;
           }
         }
@@ -1544,6 +1668,32 @@ export function evaluateDocking(params: DockingParams): DockingResult {
 
   const atoms = transformLigandAtoms(ligand, offsetX, offsetY, offsetZ, torsionDeg);
   const pocketResidues = structure.residues.filter((res) => res.isPocketAnchor);
+
+  const ligSubDirs = new Map<string, Tuple3>();
+  atoms.forEach((at, idx) => {
+    let subDir: Tuple3 = vUnit([at.x, at.y, at.z]);
+    for (const [bA, bB] of ligand.bonds) {
+      if (bA === idx || bB === idx) {
+        const nbr = atoms[bA === idx ? bB : bA];
+        if (nbr) {
+          subDir = vUnit([at.x - nbr.x, at.y - nbr.y, at.z - nbr.z]);
+          break;
+        }
+      }
+    }
+    ligSubDirs.set(at.id, subDir);
+  });
+
+  const pocketBySeq = new Map<number, ResidueNode>();
+  const daPosBySeq = new Map<number, Tuple3>();
+  for (const pres of pocketResidues) {
+    pocketBySeq.set(pres.resSeq, pres);
+    daPosBySeq.set(pres.resSeq, resolvePocketDonorAcceptorPos(pres, allosteryCtx));
+  }
+  const atomById = new Map<string, LigandAtomSpec>();
+  for (const at of atoms) {
+    atomById.set(at.id, at);
+  }
 
   let vdwEnergy = 0;
   let hydrophobicEnergy = 0;
@@ -1658,9 +1808,29 @@ export function evaluateDocking(params: DockingParams): DockingResult {
     if (usedLig.has(hb.ligandAtomId) || usedRes.has(hb.residueSeq)) continue;
     usedLig.add(hb.ligandAtomId);
     usedRes.add(hb.residueSeq);
-    hbonds.push(hb);
     hbondEnergy += hb.energyKcalMol;
+
+    const latom = atomById.get(hb.ligandAtomId);
+    const pres = pocketBySeq.get(hb.residueSeq);
+    const daPos = daPosBySeq.get(hb.residueSeq);
+    if (latom && pres && daPos) {
+      const subDir = ligSubDirs.get(latom.id) ?? ([0, 0, 1] as Tuple3);
+      const vina = evaluateVinaAngularHBond(latom, subDir, pres, daPos, ph);
+      hbonds.push({
+        ligandAtomId: hb.ligandAtomId,
+        residueSeq: hb.residueSeq,
+        residueLabel: hb.residueLabel,
+        distance: vina.distance,
+        energyKcalMol: vina.energyKcalMol,
+        donorAcceptorAngleDeg: vina.angleDeg,
+        startPos: hb.startPos,
+        endPos: { x: daPos[0], y: daPos[1], z: daPos[2] },
+      });
+    } else {
+      hbonds.push(hb);
+    }
   }
+  hbonds.sort((a, b) => a.energyKcalMol - b.energyKcalMol);
 
   const torsionalPenalty = 0.22 * ligand.rotatableBonds * (temperatureK / T_STD_K);
   const chemotypePenalty = ligand.preferredTargetId === targetId ? 0.0 : 1.25;

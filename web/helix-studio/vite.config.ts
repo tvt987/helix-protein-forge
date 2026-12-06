@@ -22,6 +22,9 @@ export default defineConfig({
           ) {
             return 'graphics-aaa';
           }
+          if (n.includes('/src/tools/')) {
+            return 'helix-wave13-tools';
+          }
           if (
             n.includes('/src/engines/') ||
             n.includes('/src/components/DeepBiophysicsWorkbench') ||

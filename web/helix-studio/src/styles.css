@@ -1835,6 +1835,14 @@ input[type="range"] {
   flex-direction: column;
 }
 
+.lab-skeleton {
+  min-height: 360px;
+}
+
+.lab-skeleton-tall {
+  min-height: 700px;
+}
+
 /* Cryo-EM Full-Bleed WebGL2 Viewport Frame */
 .cryo-stage-frame {
   position: relative;

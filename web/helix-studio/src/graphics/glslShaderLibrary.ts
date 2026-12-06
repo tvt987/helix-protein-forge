@@ -1266,11 +1266,12 @@ export const MOLECULAR_ELECTROSTATIC_SURFACE_FRAGMENT_SHADER = /* glsl */ `
   varying float vPotential;
 
   vec3 apbsColormap(float pot, float darkMode) {
-    float t = clamp(pot / 3.8, -1.0, 1.0);
-    vec3 acidic = vec3(0.89, 0.22, 0.34);     // Coral-crimson (-kT/e)
-    vec3 neutral = mix(vec3(0.92, 0.95, 0.98), vec3(0.26, 0.34, 0.48), darkMode);
-    vec3 basic = vec3(0.11, 0.36, 0.88);      // Cobalt-sapphire (+kT/e)
-    return t >= 0.0 ? mix(neutral, basic, pow(t, 0.82)) : mix(neutral, acidic, pow(-t, 0.82));
+    float normScale = mix(2.15, 3.35, darkMode);
+    float t = clamp(pot / normScale, -1.0, 1.0);
+    vec3 acidic = mix(vec3(0.86, 0.11, 0.25), vec3(0.92, 0.22, 0.36), darkMode);   // Deep APBS crimson (-kT/e)
+    vec3 neutral = mix(vec3(0.76, 0.83, 0.92), vec3(0.24, 0.33, 0.48), darkMode);  // Crisp cryo-slate neutral
+    vec3 basic = mix(vec3(0.07, 0.31, 0.88), vec3(0.16, 0.48, 0.96), darkMode);    // Deep APBS cobalt (+kT/e)
+    return t >= 0.0 ? mix(neutral, basic, pow(t, 0.72)) : mix(neutral, acidic, pow(-t, 0.72));
   }
 
   void main() {
@@ -1283,15 +1284,21 @@ export const MOLECULAR_ELECTROSTATIC_SURFACE_FRAGMENT_SHADER = /* glsl */ `
     vec3 V = normalize(cameraPosition - vWorldPos);
     vec3 L = normalize(uLightDir);
     float NdotV = max(dot(N, V), 0.001);
-    float fresnel = pow(1.0 - NdotV, 2.35);
+    float fresnel = pow(1.0 - NdotV, 2.05);
 
     vec3 baseCol = apbsColormap(vPotential, uDarkMode);
 
-    // Subtle equipotential contour bands
-    float contour = smoothstep(0.88, 0.98, abs(sin(vPotential * 2.4)));
-    float diff = 0.52 + 0.48 * max(dot(N, L), 0.0);
+    // Crisp APBS equipotential contour bands tinted red/blue by local electrostatic sign
+    float contour = smoothstep(0.82, 0.96, abs(sin(vPotential * 2.85)));
+    vec3 contourCol = vPotential >= 0.0 ? vec3(0.08, 0.36, 0.94) : vec3(0.88, 0.14, 0.28);
+
+    // Catalytic cleft ambient occlusion near pocket mouth and concave interior walls
+    float cleftProx = 1.0 - smoothstep(uCutRadius, uCutRadius + 3.8, distPocket);
+    float cleftAo = mix(1.0 - cleftProx * (gl_FrontFacing ? 0.22 : 0.42), 1.0 - cleftProx * 0.18, uDarkMode);
+
+    float diff = (0.48 + 0.52 * max(dot(N, L), 0.0)) * cleftAo;
     vec3 H = normalize(V + L);
-    float spec = pow(max(dot(N, H), 0.0), 42.0) * 0.45;
+    float spec = pow(max(dot(N, H), 0.0), 48.0) * 0.52;
 
     // Beveled glowing sapphire-teal rim cleanly outlining the spherical cutaway mouth
     float cutRim = 0.0;
@@ -1299,18 +1306,19 @@ export const MOLECULAR_ELECTROSTATIC_SURFACE_FRAGMENT_SHADER = /* glsl */ `
       cutRim = 1.0 - smoothstep(uCutRadius, uCutRadius + 0.95, distPocket);
     }
 
-    vec3 rimTint = mix(vec3(0.08, 0.58, 0.84), vec3(0.32, 0.84, 0.98), uDarkMode);
-    vec3 interiorTint = baseCol * 0.72 + vec3(0.04, 0.09, 0.16);
+    vec3 fresnelPolarTint = mix(baseCol * 0.85 + vec3(0.04, 0.12, 0.24), vec3(0.32, 0.84, 0.98), uDarkMode * 0.65);
+    vec3 rimTint = mix(vec3(0.06, 0.48, 0.82), vec3(0.32, 0.84, 0.98), uDarkMode);
+    vec3 interiorTint = (baseCol * 0.64 + vec3(0.03, 0.07, 0.14)) * cleftAo;
     vec3 col = gl_FrontFacing
-      ? baseCol * diff + vec3(spec) + rimTint * fresnel * 0.55 + vec3(0.95) * contour * 0.08
-      : interiorTint * diff + rimTint * fresnel * 0.35;
+      ? baseCol * diff + vec3(spec) + fresnelPolarTint * fresnel * 0.68 + contourCol * contour * 0.26
+      : interiorTint * diff + fresnelPolarTint * fresnel * 0.38 + contourCol * contour * 0.14;
 
-    col = mix(col, rimTint * (1.28 + 0.14 * sin(uTime * 2.4)), cutRim * 0.85);
+    col = mix(col, rimTint * (1.22 + 0.12 * sin(uTime * 2.4)), cutRim * 0.85);
 
     float alpha = clamp(
-      uOpacity * (0.32 + fresnel * 0.78 + contour * 0.08) + cutRim * 0.42,
-      0.08,
-      0.88
+      uOpacity * (0.38 + fresnel * 0.86 + contour * 0.16) + cutRim * 0.44,
+      0.12,
+      0.90
     );
 
     gl_FragColor = vec4(col, alpha);

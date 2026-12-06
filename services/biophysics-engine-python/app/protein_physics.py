@@ -984,6 +984,106 @@ def _transform_ligand_atoms(
     return out
 
 
+STEREO_HBOND_OFFSETS: dict[str, tuple[float, float, float]] = {
+    "M": (0.12, 0.05, -0.04),
+    "K": (-0.06, 0.14, 0.08),
+    "T": (-0.16, -0.15, 0.11),
+    "D": (-0.22, 0.12, -0.09),
+    "E": (-0.13, -0.12, 0.08),
+    "C": (-0.31, -0.11, 0.08),
+    "S": (-0.48, 0.09, -0.06),
+    "H": (0.06, 0.12, -0.07),
+    "Y": (-0.09, -0.11, 0.09),
+    "R": (0.08, -0.10, 0.07),
+    "N": (-0.14, 0.10, 0.06),
+    "Q": (-0.15, -0.10, 0.06),
+    "W": (-0.08, 0.11, -0.05),
+}
+
+STEREO_HBOND_PARAMS: dict[str, tuple[float, float]] = {
+    "M": (2.71, -2.72),
+    "K": (2.85, -2.58),
+    "T": (2.95, -2.36),
+    "D": (2.99, -2.24),
+    "E": (2.93, -2.38),
+    "C": (3.11, -1.96),
+    "S": (2.91, -2.28),
+    "H": (2.86, -2.48),
+    "Y": (2.89, -2.42),
+    "R": (2.84, -2.54),
+    "N": (2.92, -2.32),
+    "Q": (2.93, -2.30),
+    "W": (2.94, -2.26),
+}
+
+
+def _v_dot(a: tuple[float, float, float], b: tuple[float, float, float]) -> float:
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def _resolve_pocket_donor_acceptor_pos(
+    res: dict[str, Any],
+    allostery: dict[str, Any] | None,
+) -> tuple[float, float, float]:
+    tip = (float(res["sidechainX"]), float(res["sidechainY"]), float(res["sidechainZ"]))
+    ca = (float(res["x"]), float(res["y"]), float(res["z"]))
+    stem = (tip[0] - ca[0], tip[1] - ca[1], tip[2] - ca[2])
+    u_axis, v_axis, _ = _local_frame(stem)
+    inward = _v_unit((-tip[0], -tip[1], -tip[2]))
+    d_in, d_u, d_v = STEREO_HBOND_OFFSETS.get(res["aa"], (-0.10, 0.06, 0.04))
+
+    px = tip[0] + inward[0] * d_in + u_axis[0] * d_u + v_axis[0] * d_v
+    py = tip[1] + inward[1] * d_in + u_axis[1] * d_u + v_axis[1] * d_v
+    pz = tip[2] + inward[2] * d_in + u_axis[2] * d_u + v_axis[2] * d_v
+
+    if allostery is not None and res["resSeq"] != allostery["mutResSeq"]:
+        mut_origin = allostery["mutOrigin"]
+        rel = (px - mut_origin[0], py - mut_origin[1], pz - mut_origin[2])
+        dist_mut = max(2.0, _v_norm(rel))
+        dir_mut = _v_unit(rel)
+        decay = math.exp(-dist_mut / 13.5)
+        r_amp = float(allostery["radialAmp"])
+        s_amp = float(allostery["shearAmp"])
+        px += (dir_mut[0] * r_amp + u_axis[0] * s_amp) * decay
+        py += (dir_mut[1] * r_amp + u_axis[1] * s_amp) * decay
+        pz += (dir_mut[2] * r_amp + u_axis[2] * s_amp) * decay
+
+    return (_r(px, 3), _r(py, 3), _r(pz, 3))
+
+
+def _evaluate_vina_angular_hbond(
+    latom: dict[str, Any],
+    lig_sub_dir: tuple[float, float, float],
+    res: dict[str, Any],
+    da_pos: tuple[float, float, float],
+    ph: float,
+) -> tuple[float, float, float]:
+    lpos = (float(latom["x"]), float(latom["y"]), float(latom["z"]))
+    d_euclid = _v_dist(lpos, da_pos)
+    u_bridge = _v_unit((da_pos[0] - lpos[0], da_pos[1] - lpos[1], da_pos[2] - lpos[2]))
+    u_prot = _v_unit(
+        (
+            -da_pos[0] + 0.14 * (da_pos[0] - float(res["x"])),
+            -da_pos[1] + 0.14 * (da_pos[1] - float(res["y"])),
+            -da_pos[2] + 0.14 * (da_pos[2] - float(res["z"])),
+        )
+    )
+
+    c_prot = max(0.0, min(1.0, -_v_dot(u_prot, u_bridge)))
+    c_lig = max(0.0, min(1.0, _v_dot(lig_sub_dir, u_bridge)))
+    angle_deg = 90.0 + 90.0 * (0.55 * c_prot + 0.45 * c_lig)
+    angular_factor = (0.62 + 0.38 * c_prot * c_prot) * (0.68 + 0.32 * c_lig * c_lig)
+
+    d0, e0_base = STEREO_HBOND_PARAMS.get(res["aa"], (2.88, -2.35))
+    elem = latom["element"]
+    elem_bias = -0.05 if elem == "O" else (0.08 if elem == "S" else 0.0)
+    e0 = e0_base + elem_bias
+    dist_factor = math.exp(-(((d_euclid - d0) / 0.58) ** 2))
+    ph_factor = _ph_ionization_factor(res["aa"], ph)
+    energy = e0 * dist_factor * angular_factor * ph_factor
+    return (_r(d_euclid, 3), _r(energy, 3), _r(angle_deg, 1))
+
+
 def delta_g_to_kd_nm(delta_g_kcal: float, temperature_k: float = T_STD_K) -> tuple[float, float]:
     """Exact thermodynamic conversion: Kd (nM) = exp(dG / (R*T)) * 1e9, pKd = -log10(Kd_M)."""
     rt = R_KCAL_MOL_K * temperature_k
@@ -1016,6 +1116,7 @@ def evaluate_docking(
     structure = generate_protein_structure(target_id)
     resistance_penalty = 0.0
     active_mutation_code: str | None = None
+    allostery_ctx: dict[str, Any] | None = None
     if mutation_res_seq is not None and mutant_aa is not None:
         mut_code = mutant_aa.upper().strip()
         if mut_code in AMINO_ACIDS:
@@ -1026,8 +1127,11 @@ def evaluate_docking(
                 mut_props = AMINO_ACIDS[mut_code]
                 wt_props = AMINO_ACIDS[mut_scan["wildTypeAa"]]
                 vol_diff = mut_props.volume - wt_props.volume
+                charge_diff = mut_props.charge - wt_props.charge
+                hydro_diff = mut_props.hydropathy - wt_props.hydropathy
                 for res in structure["residues"]:
                     if res["resSeq"] == mutation_res_seq:
+                        mut_origin = (float(res["sidechainX"]), float(res["sidechainY"]), float(res["sidechainZ"]))
                         res["aa"] = mut_props.code1
                         res["code3"] = mut_props.code3
                         res["name"] = mut_props.name
@@ -1042,6 +1146,12 @@ def evaluate_docking(
                                 res["sidechainX"] = _r(tip[0] * scale, 3)
                                 res["sidechainY"] = _r(tip[1] * scale, 3)
                                 res["sidechainZ"] = _r(tip[2] * scale, 3)
+                        allostery_ctx = {
+                            "mutResSeq": mutation_res_seq,
+                            "mutOrigin": mut_origin,
+                            "radialAmp": (vol_diff / 120.0) * 0.44 + charge_diff * 0.28 + (hydro_diff / 18.0) * 0.16,
+                            "shearAmp": (vol_diff / 180.0) * 0.18 - charge_diff * 0.14 + (hydro_diff / 24.0) * 0.22,
+                        }
                         break
 
     ligand = LIGANDS_SPEC[ligand_id]
@@ -1049,6 +1159,23 @@ def evaluate_docking(
 
     pocket_residues = [r for r in structure["residues"] if r["isPocketAnchor"]]
     all_residues = structure["residues"]
+
+    lig_sub_dirs: dict[str, tuple[float, float, float]] = {}
+    for idx, at in enumerate(atoms):
+        sub_dir = _v_unit((at["x"], at["y"], at["z"]))
+        for b_a, b_b, _order in ligand["bonds"]:
+            if b_a == idx or b_b == idx:
+                nbr = atoms[b_b if b_a == idx else b_a]
+                sub_dir = _v_unit((at["x"] - nbr["x"], at["y"] - nbr["y"], at["z"] - nbr["z"]))
+                break
+        lig_sub_dirs[at["id"]] = sub_dir
+
+    pocket_by_seq = {pres["resSeq"]: pres for pres in pocket_residues}
+    da_pos_by_seq = {
+        pres["resSeq"]: _resolve_pocket_donor_acceptor_pos(pres, allostery_ctx)
+        for pres in pocket_residues
+    }
+    atom_by_id = {at["id"]: at for at in atoms}
 
     vdw_energy = 0.0
     hydrophobic_energy = 0.0
@@ -1156,8 +1283,29 @@ def evaluate_docking(
             continue
         used_lig.add(hb["ligandAtomId"])
         used_res.add(hb["residueSeq"])
-        hbonds.append(hb)
         hbond_energy += hb["energyKcalMol"]
+
+        latom_ref = atom_by_id.get(hb["ligandAtomId"])
+        pres_ref = pocket_by_seq.get(hb["residueSeq"])
+        da_pos = da_pos_by_seq.get(hb["residueSeq"])
+        if latom_ref is not None and pres_ref is not None and da_pos is not None:
+            sub_dir = lig_sub_dirs.get(latom_ref["id"], (0.0, 0.0, 1.0))
+            d_vina, e_vina, ang_deg = _evaluate_vina_angular_hbond(latom_ref, sub_dir, pres_ref, da_pos, ph)
+            hbonds.append(
+                {
+                    "ligandAtomId": hb["ligandAtomId"],
+                    "residueSeq": hb["residueSeq"],
+                    "residueLabel": hb["residueLabel"],
+                    "distance": d_vina,
+                    "energyKcalMol": e_vina,
+                    "donorAcceptorAngleDeg": ang_deg,
+                    "startPos": hb["startPos"],
+                    "endPos": {"x": da_pos[0], "y": da_pos[1], "z": da_pos[2]},
+                }
+            )
+        else:
+            hbonds.append(hb)
+    hbonds.sort(key=lambda h: h["energyKcalMol"])
 
     # Torsional entropy loss upon binding
     torsional_penalty = 0.22 * ligand["rotatableBonds"] * (temperature_k / T_STD_K)
