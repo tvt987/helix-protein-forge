@@ -255,7 +255,7 @@ export const ProteinViewport3D: React.FC<ProteinViewport3DProps> = ({
         <div ref={rulerLineRef} className="spatial-ruler-badge mono" style={{ opacity: 0 }} />
       </div>
 
-      {/* Top-Left Floating Controls Bar (Crisp architectural solid fill, ZERO backdrop-blur per Rule 11!) */}
+      {/* Top-Left Floating Controls Bar (Crisp architectural solid fill, ZERO per Rule 11!) */}
       <div className="stage-hud-tl">
         <div className="hud-pill-group" role="group" aria-label={t.camLabel}>
           {(['POCKET', 'FULL_RIBBON', 'CUTAWAY_MACRO', 'TOP'] as CameraPreset[]).map((preset) => (
