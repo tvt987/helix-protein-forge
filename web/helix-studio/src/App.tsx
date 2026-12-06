@@ -1,4 +1,13 @@
-import React, { Suspense, lazy, startTransition, useDeferredValue, useEffect, useMemo, useState } from 'react';
+import React, {
+  Suspense,
+  lazy,
+  startTransition,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   ActiveMutationSpec,
   AdmetInput,
@@ -19,7 +28,7 @@ import type { LightingMode, RibbonColorMode, SurfaceDisplayMode } from './compon
 import { Locale, TRANSLATIONS } from './i18n/translations';
 import { matchStudioShortcut } from './utils/studioMotion';
 
-// Field-Hardening Rule 5: <= 5 T=0 chunks (graphics-aaa + single consolidated workbench-deep)
+// Wave 19 Zero-Lag Bundle Hardening: lazy below-the-fold & on-demand chunks excluded from modulePreload
 const ProteinViewport3D = lazy(() =>
   import('./components/ProteinViewport3D').then((m) => ({ default: m.ProteinViewport3D })),
 );
@@ -39,6 +48,17 @@ const DEEP_SECTIONS: readonly DeepLabSection[] = [
   'ADMET',
   'MD_PKPD',
   'INVERSE_FOLD',
+];
+
+const DEEP_SECTION_TABS: ReadonlyArray<{
+  readonly id: DeepLabSection;
+  readonly en: string;
+  readonly vi: string;
+}> = [
+  { id: 'RAMACHANDRAN', en: 'Ramachandran & ddG', vi: 'Ramachandran & ddG' },
+  { id: 'ADMET', en: 'ADMET & PDB Export', vi: 'ADMET & Xuất PDB' },
+  { id: 'MD_PKPD', en: '100 ns MD & PK/PD', vi: 'MD 100 ns & PK/PD' },
+  { id: 'INVERSE_FOLD', en: 'Inverse Fold & SASA', vi: 'Thiết Kế Chuỗi & SASA' },
 ];
 
 function formatKd(kdNm: number): string {
@@ -64,12 +84,59 @@ const StageSkeleton: React.FC<{ label: string; tall?: boolean }> = ({ label, tal
   </div>
 );
 
+const DocsLauncherButton: React.FC<{
+  locale: Locale;
+  onClick?: () => void;
+  active?: boolean;
+}> = ({ locale, onClick, active = false }) => (
+  <button
+    type="button"
+    className={`masthead-btn masthead-docs-btn mono ${active ? 'active' : ''}`}
+    data-testid="project-docs-launcher"
+    aria-haspopup="dialog"
+    aria-expanded={active}
+    onClick={onClick}
+    title={
+      locale === 'vi'
+        ? 'Mở hồ sơ tài liệu kỹ thuật 4 phần (VI/EN)'
+        : 'Open 4-part Engineering Documentation Dossier (VI/EN)'
+    }
+  >
+    <svg
+      width="13"
+      height="13"
+      viewBox="0 0 16 16"
+      fill="none"
+      aria-hidden="true"
+      className="pdocs-launcher-icon"
+    >
+      <path
+        d="M3 2.5h7.2L13 5.3V13.5H3V2.5Z"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M10 2.5V5.5H13M5.3 8H10.7M5.3 10.6H9.2"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+    <span>{locale === 'vi' ? 'TÀI LIỆU' : 'DOCS'}</span>
+  </button>
+);
+
 export const App: React.FC = () => {
   const targets = useMemo(() => listTargets(), []);
   const ligands = useMemo(() => listLigands(), []);
 
   const [locale, setLocale] = useState<Locale>('en');
   const [deepSection, setDeepSection] = useState<DeepLabSection>('RAMACHANDRAN');
+  const [docsMounted, setDocsMounted] = useState<boolean>(false);
+  const [workbenchMounted, setWorkbenchMounted] = useState<boolean>(false);
+  const workbenchSentinelRef = useRef<HTMLDivElement | null>(null);
   const [isScenePaused, setIsScenePaused] = useState<boolean>(false);
   const [cameraResetSeq, setCameraResetSeq] = useState<number>(0);
   const [showShortcuts, setShowShortcuts] = useState<boolean>(false);
@@ -92,12 +159,16 @@ export const App: React.FC = () => {
   const [activeMutation, setActiveMutation] = useState<ActiveMutationSpec | null>(null);
   const [replayCopied, setReplayCopied] = useState<boolean>(false);
 
+  // Wave 19 Zero-Lag: defer non-urgent biophysical/3D updates so slider & mutation input stays <16ms INP
   const deferredOffsetX = useDeferredValue(offsetX);
   const deferredOffsetY = useDeferredValue(offsetY);
   const deferredOffsetZ = useDeferredValue(offsetZ);
   const deferredTorsion = useDeferredValue(torsionDeg);
   const deferredTempK = useDeferredValue(temperatureK);
   const deferredPh = useDeferredValue(ph);
+  const deferredActiveMutation = useDeferredValue(activeMutation);
+  const deferredRibbonColorMode = useDeferredValue(ribbonColorMode);
+  const deferredSurfaceMode = useDeferredValue(surfaceMode);
 
   const [admetInput, setAdmetInput] = useState<AdmetInput>(() => {
     const lig = LIGANDS_SPEC.osimertinib;
@@ -113,6 +184,42 @@ export const App: React.FC = () => {
       structuralAlerts: lig.structuralAlerts,
     };
   });
+  const deferredAdmetInput = useDeferredValue(admetInput);
+
+  // Defer loading below-the-fold DeepBiophysicsWorkbench chunk until scroll or viewport intersection
+  useEffect(() => {
+    if (workbenchMounted) return;
+    const activateWorkbench = () => {
+      startTransition(() => {
+        setWorkbenchMounted(true);
+      });
+    };
+    const onScroll = () => {
+      if (window.scrollY > 36) {
+        activateWorkbench();
+      }
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+
+    let observer: IntersectionObserver | null = null;
+    const sentinel = workbenchSentinelRef.current;
+    if (sentinel && typeof IntersectionObserver !== 'undefined') {
+      observer = new IntersectionObserver(
+        (entries) => {
+          if (entries[0]?.isIntersecting) {
+            activateWorkbench();
+          }
+        },
+        { rootMargin: '0px 0px -160px 0px', threshold: 0.1 },
+      );
+      observer.observe(sentinel);
+    }
+
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      observer?.disconnect();
+    };
+  }, [workbenchMounted]);
 
   useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
@@ -121,7 +228,10 @@ export const App: React.FC = () => {
       if (!action) return;
       switch (action.type) {
         case 'tab':
-          setDeepSection(DEEP_SECTIONS[action.index]);
+          startTransition(() => {
+            setWorkbenchMounted(true);
+            setDeepSection(DEEP_SECTIONS[action.index]);
+          });
           break;
         case 'togglePlay':
           ev.preventDefault();
@@ -188,8 +298,8 @@ export const App: React.FC = () => {
   const t = TRANSLATIONS[locale];
   const baseStructure = useMemo(() => generateProteinStructure(targetId), [targetId]);
   const liveStructure = useMemo(
-    () => applyPointMutationToStructure(baseStructure, activeMutation),
-    [baseStructure, activeMutation],
+    () => applyPointMutationToStructure(baseStructure, deferredActiveMutation),
+    [baseStructure, deferredActiveMutation],
   );
   const activeLigand = LIGANDS_SPEC[ligandId];
   const primaryClinicalMut = baseStructure.clinicalMutations[0];
@@ -204,8 +314,8 @@ export const App: React.FC = () => {
       torsionDeg: deferredTorsion,
       temperatureK: deferredTempK,
       ph: deferredPh,
-      mutationResSeq: activeMutation?.resSeq ?? null,
-      mutantAa: activeMutation?.mutantAa ?? null,
+      mutationResSeq: deferredActiveMutation?.resSeq ?? null,
+      mutantAa: deferredActiveMutation?.mutantAa ?? null,
     }),
     [
       targetId,
@@ -216,16 +326,16 @@ export const App: React.FC = () => {
       deferredTorsion,
       deferredTempK,
       deferredPh,
-      activeMutation,
+      deferredActiveMutation,
     ],
   );
 
   const docking = useMemo(() => evaluateDocking(dockingParams), [dockingParams]);
   const structuralMetrics = useMemo(
-    () => computeStructuralMetrics(targetId, activeMutation),
-    [targetId, activeMutation],
+    () => computeStructuralMetrics(targetId, deferredActiveMutation),
+    [targetId, deferredActiveMutation],
   );
-  const admetSummary = useMemo(() => evaluateAdmetLipinski(admetInput), [admetInput]);
+  const admetSummary = useMemo(() => evaluateAdmetLipinski(deferredAdmetInput), [deferredAdmetInput]);
 
   const syncAdmetFromLigand = (nextLigandId: string) => {
     const lig = LIGANDS_SPEC[nextLigandId];
@@ -244,78 +354,100 @@ export const App: React.FC = () => {
   };
 
   const handleSelectTarget = (nextTargetId: string) => {
-    setTargetId(nextTargetId);
-    setActiveMutation(null);
-    const nextStruct = generateProteinStructure(nextTargetId);
-    setLigandId(nextStruct.defaultLigandId);
-    syncAdmetFromLigand(nextStruct.defaultLigandId);
-    const firstMut = nextStruct.clinicalMutations[0];
-    if (firstMut) {
-      setSelectedResSeq(firstMut.resSeq);
-      setMutantAa(firstMut.mutantAa);
-    } else {
-      setSelectedResSeq(nextStruct.residues[0].resSeq);
-    }
-    setOffsetX(0);
-    setOffsetY(0);
-    setOffsetZ(0);
-    setTorsionDeg(0);
+    startTransition(() => {
+      setTargetId(nextTargetId);
+      setActiveMutation(null);
+      const nextStruct = generateProteinStructure(nextTargetId);
+      setLigandId(nextStruct.defaultLigandId);
+      syncAdmetFromLigand(nextStruct.defaultLigandId);
+      const firstMut = nextStruct.clinicalMutations[0];
+      if (firstMut) {
+        setSelectedResSeq(firstMut.resSeq);
+        setMutantAa(firstMut.mutantAa);
+      } else {
+        setSelectedResSeq(nextStruct.residues[0].resSeq);
+      }
+      setOffsetX(0);
+      setOffsetY(0);
+      setOffsetZ(0);
+      setTorsionDeg(0);
+    });
   };
 
   const handleSelectLigand = (nextLigandId: string) => {
-    setLigandId(nextLigandId);
-    syncAdmetFromLigand(nextLigandId);
+    startTransition(() => {
+      setLigandId(nextLigandId);
+      syncAdmetFromLigand(nextLigandId);
+    });
   };
 
   const handleSelect3DResidue = (resSeq: number, isPocketAnchor: boolean) => {
-    setSelectedResSeq(resSeq);
-    if (isPocketAnchor) {
-      const matchingPreset = baseStructure.clinicalMutations.find((m) => m.resSeq === resSeq);
-      const nextAa = matchingPreset ? matchingPreset.mutantAa : 'W';
-      setMutantAa(nextAa);
-      setActiveMutation((prev) =>
-        prev && prev.resSeq === resSeq ? null : { resSeq, mutantAa: nextAa },
-      );
-    }
+    startTransition(() => {
+      setSelectedResSeq(resSeq);
+      if (isPocketAnchor) {
+        const matchingPreset = baseStructure.clinicalMutations.find((m) => m.resSeq === resSeq);
+        const nextAa = matchingPreset ? matchingPreset.mutantAa : 'W';
+        setMutantAa(nextAa);
+        setActiveMutation((prev) =>
+          prev && prev.resSeq === resSeq ? null : { resSeq, mutantAa: nextAa },
+        );
+      }
+    });
   };
 
   const handleTogglePrimaryMutation = () => {
     if (!primaryClinicalMut) return;
-    if (activeMutation) {
-      setActiveMutation(null);
-    } else {
-      setSelectedResSeq(primaryClinicalMut.resSeq);
-      setMutantAa(primaryClinicalMut.mutantAa);
-      setActiveMutation({
-        resSeq: primaryClinicalMut.resSeq,
-        mutantAa: primaryClinicalMut.mutantAa,
-      });
-    }
+    startTransition(() => {
+      if (activeMutation) {
+        setActiveMutation(null);
+      } else {
+        setSelectedResSeq(primaryClinicalMut.resSeq);
+        setMutantAa(primaryClinicalMut.mutantAa);
+        setActiveMutation({
+          resSeq: primaryClinicalMut.resSeq,
+          mutantAa: primaryClinicalMut.mutantAa,
+        });
+      }
+    });
   };
 
   const applyPosePreset = (preset: 'OPTIMAL' | 'CLASH' | 'TORSION' | 'DISSOCIATED') => {
-    if (preset === 'OPTIMAL') {
-      setOffsetX(0);
-      setOffsetY(0);
-      setOffsetZ(0);
-      setTorsionDeg(0);
-      setActiveMutation(null);
-    } else if (preset === 'CLASH') {
-      setOffsetX(1.8);
-      setOffsetY(0.2);
-      setOffsetZ(0);
-      setTorsionDeg(10);
-    } else if (preset === 'TORSION') {
-      setOffsetX(0);
-      setOffsetY(0);
-      setOffsetZ(0);
-      setTorsionDeg(90);
-    } else {
-      setOffsetX(0);
-      setOffsetY(0);
-      setOffsetZ(4.2);
-      setTorsionDeg(0);
-    }
+    startTransition(() => {
+      if (preset === 'OPTIMAL') {
+        setOffsetX(0);
+        setOffsetY(0);
+        setOffsetZ(0);
+        setTorsionDeg(0);
+        setActiveMutation(null);
+      } else if (preset === 'CLASH') {
+        setOffsetX(1.8);
+        setOffsetY(0.2);
+        setOffsetZ(0);
+        setTorsionDeg(10);
+      } else if (preset === 'TORSION') {
+        setOffsetX(0);
+        setOffsetY(0);
+        setOffsetZ(0);
+        setTorsionDeg(90);
+      } else {
+        setOffsetX(0);
+        setOffsetY(0);
+        setOffsetZ(4.2);
+        setTorsionDeg(0);
+      }
+    });
+  };
+
+  const handleChangeLightingMode = (mode: LightingMode) => {
+    startTransition(() => setLightingMode(mode));
+  };
+
+  const handleChangeSurfaceMode = (mode: SurfaceDisplayMode) => {
+    startTransition(() => setSurfaceMode(mode));
+  };
+
+  const handleChangeRibbonColorMode = (mode: RibbonColorMode) => {
+    startTransition(() => setRibbonColorMode(mode));
   };
 
   const handleShareReplay = async () => {
@@ -359,15 +491,18 @@ export const App: React.FC = () => {
   };
 
   const jumpToWorkbench = (sec: DeepLabSection) => {
-    setDeepSection(sec);
-    if (!activeMutation && primaryClinicalMut) {
-      setSelectedResSeq(primaryClinicalMut.resSeq);
-      setMutantAa(primaryClinicalMut.mutantAa);
-      setActiveMutation({
-        resSeq: primaryClinicalMut.resSeq,
-        mutantAa: primaryClinicalMut.mutantAa,
-      });
-    }
+    startTransition(() => {
+      setWorkbenchMounted(true);
+      setDeepSection(sec);
+      if (!activeMutation && primaryClinicalMut) {
+        setSelectedResSeq(primaryClinicalMut.resSeq);
+        setMutantAa(primaryClinicalMut.mutantAa);
+        setActiveMutation({
+          resSeq: primaryClinicalMut.resSeq,
+          mutantAa: primaryClinicalMut.mutantAa,
+        });
+      }
+    });
     window.scrollTo({ top: 460, behavior: 'auto' });
   };
 
@@ -455,9 +590,13 @@ export const App: React.FC = () => {
           <button type="button" className="masthead-btn mono" onClick={handleQuickPdbExport}>
             .PDB
           </button>
-          <Suspense fallback={null}>
-            <ProjectDocsDrawer locale={locale} />
-          </Suspense>
+          {docsMounted ? (
+            <Suspense fallback={<DocsLauncherButton locale={locale} active />}>
+              <ProjectDocsDrawer locale={locale} initialOpen />
+            </Suspense>
+          ) : (
+            <DocsLauncherButton locale={locale} onClick={() => setDocsMounted(true)} />
+          )}
           <div className="lang-toggle" role="group" aria-label={t.langToggleAria}>
             <button
               type="button"
@@ -493,14 +632,14 @@ export const App: React.FC = () => {
               structure={liveStructure}
               docking={docking}
               selectedResSeq={selectedResSeq}
-              activeMutation={activeMutation}
-              ph={ph}
+              activeMutation={deferredActiveMutation}
+              ph={deferredPh}
               lightingMode={lightingMode}
-              onChangeLightingMode={setLightingMode}
-              surfaceMode={surfaceMode}
-              onChangeSurfaceMode={setSurfaceMode}
-              ribbonColorMode={ribbonColorMode}
-              onChangeRibbonColorMode={setRibbonColorMode}
+              onChangeLightingMode={handleChangeLightingMode}
+              surfaceMode={deferredSurfaceMode}
+              onChangeSurfaceMode={handleChangeSurfaceMode}
+              ribbonColorMode={deferredRibbonColorMode}
+              onChangeRibbonColorMode={handleChangeRibbonColorMode}
               onSelectResidue={handleSelect3DResidue}
               onTogglePrimaryMutation={handleTogglePrimaryMutation}
               primaryMutationCode={primaryClinicalMut?.code ?? 'T790M'}
@@ -533,44 +672,103 @@ export const App: React.FC = () => {
           onChangeTemp={setTemperatureK}
           onApplyPreset={applyPosePreset}
           onSelectMutation={(mut) => {
-            if (mut) {
-              setSelectedResSeq(mut.resSeq);
-              setMutantAa(mut.mutantAa);
-            }
-            setActiveMutation(mut);
+            startTransition(() => {
+              if (mut) {
+                setSelectedResSeq(mut.resSeq);
+                setMutantAa(mut.mutantAa);
+              }
+              setActiveMutation(mut);
+            });
           }}
-          onSelectResidue={(seq) => setSelectedResSeq(seq)}
+          onSelectResidue={(seq) => startTransition(() => setSelectedResSeq(seq))}
           onJumpWorkbench={jumpToWorkbench}
         />
       </main>
 
-      <Suspense fallback={<StageSkeleton label={t.loadingModule} />}>
-        <DeepBiophysicsWorkbench
-          activeSection={deepSection}
-          onChangeSection={setDeepSection}
-          structure={liveStructure}
-          activeLigand={activeLigand}
-          docking={docking}
-          dockingParams={dockingParams}
-          structuralMetrics={structuralMetrics}
-          admetSummary={admetSummary}
-          admetInput={admetInput}
-          onChangeAdmetInput={setAdmetInput}
-          onSyncAdmetFromLigand={() => syncAdmetFromLigand(ligandId)}
-          selectedResSeq={selectedResSeq}
-          mutantAa={mutantAa}
-          activeMutation={activeMutation}
-          onSelectResidue={(seq) => setSelectedResSeq(seq)}
-          onSelectMutantAa={(aa) => setMutantAa(aa)}
-          onApplyMutationTo3D={(resSeq, aa) => {
-            setSelectedResSeq(resSeq);
-            setMutantAa(aa);
-            setActiveMutation({ resSeq, mutantAa: aa });
-          }}
-          onClearMutation3D={() => setActiveMutation(null)}
-          locale={locale}
-        />
-      </Suspense>
+      {workbenchMounted ? (
+        <Suspense fallback={<StageSkeleton label={t.loadingModule} />}>
+          <DeepBiophysicsWorkbench
+            activeSection={deepSection}
+            onChangeSection={(sec) => startTransition(() => setDeepSection(sec))}
+            structure={liveStructure}
+            activeLigand={activeLigand}
+            docking={docking}
+            dockingParams={dockingParams}
+            structuralMetrics={structuralMetrics}
+            admetSummary={admetSummary}
+            admetInput={admetInput}
+            onChangeAdmetInput={(next) => startTransition(() => setAdmetInput(next))}
+            onSyncAdmetFromLigand={() => startTransition(() => syncAdmetFromLigand(ligandId))}
+            selectedResSeq={selectedResSeq}
+            mutantAa={mutantAa}
+            activeMutation={deferredActiveMutation}
+            onSelectResidue={(seq) => startTransition(() => setSelectedResSeq(seq))}
+            onSelectMutantAa={(aa) => startTransition(() => setMutantAa(aa))}
+            onApplyMutationTo3D={(resSeq, aa) => {
+              startTransition(() => {
+                setSelectedResSeq(resSeq);
+                setMutantAa(aa);
+                setActiveMutation({ resSeq, mutantAa: aa });
+              });
+            }}
+            onClearMutation3D={() => startTransition(() => setActiveMutation(null))}
+            locale={locale}
+          />
+        </Suspense>
+      ) : (
+        <section
+          id="deep-biophysics-workbench"
+          className="deep-workbench-section"
+          aria-label="Coupled Computational Structural Biology Workbench"
+        >
+          <div className="deep-workbench-bar">
+            <div className="deep-bar-title-block">
+              <span className="micro-label">
+                {locale === 'vi'
+                  ? 'BÀN PHÂN TÍCH LÝ SINH CHUYÊN SÂU'
+                  : 'COUPLED BIOPHYSICS WORKBENCH'}
+              </span>
+              <h2 className="deep-bar-heading">
+                {liveStructure.name} ({liveStructure.pdbId}) + {activeLigand.name}
+              </h2>
+            </div>
+
+            <div className="deep-section-tabs" role="tablist" aria-label="Deep analysis labs">
+              {DEEP_SECTION_TABS.map((sec) => (
+                <button
+                  key={sec.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={deepSection === sec.id}
+                  className={`deep-tab-btn ${deepSection === sec.id ? 'active' : ''}`}
+                  onClick={() => {
+                    startTransition(() => {
+                      setDeepSection(sec.id);
+                      setWorkbenchMounted(true);
+                    });
+                  }}
+                >
+                  {locale === 'vi' ? sec.vi : sec.en}
+                </button>
+              ))}
+            </div>
+
+            <div className="deep-bar-actions">
+              <button type="button" className="cam-btn" onClick={handleQuickPdbExport}>
+                {locale === 'vi' ? 'Xuất .PDB' : 'Export .PDB'}
+              </button>
+              <button
+                type="button"
+                className="cam-btn active-secondary"
+                onClick={() => startTransition(() => setWorkbenchMounted(true))}
+              >
+                {locale === 'vi' ? 'Mở Bàn Phân Tích' : 'Open Lab'}
+              </button>
+            </div>
+          </div>
+          <div ref={workbenchSentinelRef} className="deep-workbench-sentinel" aria-hidden="true" />
+        </section>
+      )}
 
       <footer className="lab-footer">
         <span>{t.footerLeft}</span>

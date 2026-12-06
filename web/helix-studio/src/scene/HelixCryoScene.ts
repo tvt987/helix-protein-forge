@@ -9,6 +9,15 @@ import {
   toggleBiolabAutoCycle,
 } from '../engines/biolabActivityDirector';
 import {
+  GuidedTourState,
+  advanceGuidedTour,
+  createGuidedTourState,
+  evaluateGuidedTourCamera,
+  selectGuidedTourStop,
+  startGuidedTour,
+  stopGuidedTour,
+} from '../engines/helixGuidedTour';
+import {
   AMINO_ACIDS,
   ActiveMutationSpec,
   DockingResult,
@@ -65,6 +74,8 @@ export interface HelixSceneState {
   readonly measureMode: boolean;
   readonly activityPhase: BiolabPhaseId;
   readonly activityAutoCycle: boolean;
+  readonly tourActive: boolean;
+  readonly tourStopIndex: number;
 }
 
 export interface HelixSceneCallbacks {
@@ -76,6 +87,8 @@ export interface HelixSceneCallbacks {
     measurements: readonly ProjectedMeasurement[],
   ) => void;
   readonly onActivityPhaseChange?: (phase: BiolabPhaseId) => void;
+  readonly onTourStopChange?: (stopIndex: number, recommendedPhase: BiolabPhaseId) => void;
+  readonly onTourCancel?: () => void;
 }
 
 const CAMERA_PRESETS: Record<
@@ -538,6 +551,7 @@ export class HelixCryoSceneController {
   private readonly stageGroup = new THREE.Group();
   private readonly livingActors: LivingBiolabActors;
   private directorState: BiolabDirectorState;
+  private tourState: GuidedTourState;
 
   private ribbonMesh: THREE.Mesh | null = null;
   private surfaceMesh: THREE.Mesh | null = null;
@@ -564,8 +578,12 @@ export class HelixCryoSceneController {
     targetTheta: CAMERA_PRESETS.POCKET.theta,
     targetPhi: CAMERA_PRESETS.POCKET.phi,
     targetRadius: CAMERA_PRESETS.POCKET.radius,
+    lookX: 0,
     lookY: CAMERA_PRESETS.POCKET.targetY,
+    lookZ: 0,
+    targetLookX: 0,
     targetLookY: CAMERA_PRESETS.POCKET.targetY,
+    targetLookZ: 0,
   };
 
   private dragging = false;
@@ -840,6 +858,7 @@ export class HelixCryoSceneController {
       initialState.activityPhase,
       initialState.activityAutoCycle,
     );
+    this.tourState = createGuidedTourState(initialState.tourActive, initialState.tourStopIndex);
 
     this.buildCryoLabEnclosure(titaniumPbr, sapphireRingPbr, alabasterDeckPbr, breadboardPbr);
     this.buildCrystallographicWaters();
@@ -1515,10 +1534,15 @@ export class HelixCryoSceneController {
     this.spherical.targetTheta = cfg.theta;
     this.spherical.targetPhi = cfg.phi;
     this.spherical.targetRadius = cfg.radius;
+    this.spherical.targetLookX = 0;
     this.spherical.targetLookY = cfg.targetY;
+    this.spherical.targetLookZ = 0;
   }
 
   public resetCamera(): void {
+    if (this.tourState.active) {
+      this.tourState = stopGuidedTour(this.tourState);
+    }
     this.setCameraPreset('POCKET');
   }
 
@@ -1531,11 +1555,20 @@ export class HelixCryoSceneController {
 
   public syncStateToScene(next: HelixSceneState): void {
     const prevCamera = this.state.cameraPreset;
+    const prevTourActive = this.state.tourActive;
+    const prevTourStop = this.state.tourStopIndex;
     this.state = next;
 
     this.applyLightingMode(next.lightingMode);
 
-    if (prevCamera !== next.cameraPreset) {
+    if (next.tourActive && !prevTourActive) {
+      this.tourState = startGuidedTour(this.tourState, next.tourStopIndex);
+    } else if (!next.tourActive && prevTourActive) {
+      this.tourState = stopGuidedTour(this.tourState);
+      this.setCameraPreset(next.cameraPreset);
+    } else if (next.tourActive && next.tourStopIndex !== prevTourStop) {
+      this.tourState = selectGuidedTourStop(this.tourState, next.tourStopIndex);
+    } else if (prevCamera !== next.cameraPreset && !next.tourActive) {
       this.setCameraPreset(next.cameraPreset);
     }
 
@@ -1612,23 +1645,42 @@ export class HelixCryoSceneController {
     const effectiveDt = this.state.isPaused ? 0 : dt;
     const simTime = this.state.isPaused ? 0 : elapsedSec;
 
-    if (this.state.autoRotate && !this.dragging && !this.state.isPaused) {
+    if (this.tourState.active) {
+      if (!this.state.isPaused) {
+        const stepped = advanceGuidedTour(this.tourState, effectiveDt);
+        this.tourState = stepped.state;
+        if (stepped.stopChanged) {
+          const poseNow = evaluateGuidedTourCamera(this.tourState);
+          this.callbacks.onTourStopChange?.(poseNow.stopIndex, poseNow.stop.recommendedPhase);
+        }
+      }
+      const tourPose = evaluateGuidedTourCamera(this.tourState);
+      this.spherical.targetTheta = tourPose.theta;
+      this.spherical.targetPhi = tourPose.phi;
+      this.spherical.targetRadius = tourPose.radius;
+      this.spherical.targetLookX = tourPose.lookX;
+      this.spherical.targetLookY = tourPose.lookY;
+      this.spherical.targetLookZ = tourPose.lookZ;
+    } else if (this.state.autoRotate && !this.dragging && !this.state.isPaused) {
       this.spherical.targetTheta += 0.16 * effectiveDt;
     }
 
     const sp = this.spherical;
     const dampDt = Math.max(dt, 0.016);
-    sp.theta = dampValue(sp.theta, sp.targetTheta, 6.2, dampDt);
-    sp.phi = dampValue(sp.phi, sp.targetPhi, 6.2, dampDt);
-    sp.radius = dampValue(sp.radius, sp.targetRadius, 6.2, dampDt);
-    sp.lookY = dampValue(sp.lookY, sp.targetLookY, 6.2, dampDt);
+    const camSpeed = this.tourState.active ? 4.4 : 6.2;
+    sp.theta = dampValue(sp.theta, sp.targetTheta, camSpeed, dampDt);
+    sp.phi = dampValue(sp.phi, sp.targetPhi, camSpeed, dampDt);
+    sp.radius = dampValue(sp.radius, sp.targetRadius, camSpeed, dampDt);
+    sp.lookX = dampValue(sp.lookX, sp.targetLookX, camSpeed, dampDt);
+    sp.lookY = dampValue(sp.lookY, sp.targetLookY, camSpeed, dampDt);
+    sp.lookZ = dampValue(sp.lookZ, sp.targetLookZ, camSpeed, dampDt);
 
     this.camera.position.set(
-      sp.radius * Math.sin(sp.phi) * Math.sin(sp.theta),
+      sp.lookX + sp.radius * Math.sin(sp.phi) * Math.sin(sp.theta),
       sp.lookY + sp.radius * Math.cos(sp.phi),
-      sp.radius * Math.sin(sp.phi) * Math.cos(sp.theta),
+      sp.lookZ + sp.radius * Math.sin(sp.phi) * Math.cos(sp.theta),
     );
-    this.camera.lookAt(0, sp.lookY, 0);
+    this.camera.lookAt(sp.lookX, sp.lookY, sp.lookZ);
 
     const isDark = this.state.lightingMode === 'DARKFIELD';
     const isClash = this.state.docking.bindingState === 'STERIC_CLASH';
@@ -1703,7 +1755,7 @@ export class HelixCryoSceneController {
         this.camera,
         Math.max(320, this.viewportW - 210),
         this.viewportH,
-        78,
+        this.tourState.active ? 138 : 94,
       );
       const measurements = this.state.measureMode
         ? this.rulerTool.projectAll(this.camera, this.viewportW, this.viewportH, 'm')
@@ -1748,6 +1800,10 @@ export class HelixCryoSceneController {
       const dx = e.clientX - this.lastPointerPos.x;
       const dy = e.clientY - this.lastPointerPos.y;
       this.lastPointerPos = { x: e.clientX, y: e.clientY };
+      if (this.tourState.active && Math.hypot(dx, dy) > 2) {
+        this.tourState = stopGuidedTour(this.tourState);
+        this.callbacks.onTourCancel?.();
+      }
       this.spherical.targetTheta -= dx * 0.008;
       this.spherical.targetPhi = Math.max(
         0.18,

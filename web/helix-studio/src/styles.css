@@ -2007,10 +2007,13 @@ input[type="range"] {
   color: #ffffff;
 }
 
-/* Wave 18 Cryo-EM Living Lab Sequence Director Bar */
+/* Wave 18/19 Cryo-EM Living Lab Sequence Director Bar + Tour & Audio Foley Pills */
 .hud-row-break {
   flex-basis: 100%;
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
   pointer-events: none;
 }
 
@@ -2160,6 +2163,156 @@ input[type="range"] {
 
 .director-cycle-svg {
   flex-shrink: 0;
+}
+
+/* Wave 19 Guided Cinematic Tour & Opt-In Web Audio Foley Pills (Zero backdrop-filter) */
+.stage-media-pill-group {
+  border-left: 3px solid var(--cobalt);
+  padding: 2px 3px;
+}
+
+.cryo-stage-dark .stage-media-pill-group {
+  border-left-color: #38bdf8;
+}
+
+.stage-tour-btn,
+.stage-sound-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.69rem;
+  font-weight: 700;
+  padding: 4px 8px;
+}
+
+.stage-pill-svg {
+  flex-shrink: 0;
+}
+
+.stage-sound-btn.active-sound {
+  background: #0f766e;
+  color: #ffffff;
+}
+
+.cryo-stage-dark .stage-sound-btn.active-sound {
+  background: #059669;
+  color: #ffffff;
+}
+
+.stage-tour-caption {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 8px;
+  background: rgba(248, 250, 252, 0.96);
+  border: 1px solid #93c5fd;
+  border-left: 3px solid var(--cobalt);
+  border-radius: 5px;
+  pointer-events: auto;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.1);
+}
+
+.cryo-stage-dark .stage-tour-caption {
+  background: rgba(11, 18, 32, 0.94);
+  border-color: #334155;
+  border-left-color: #38bdf8;
+  color: #f8fafc;
+}
+
+.tour-stop-badge {
+  font-size: 0.64rem;
+  font-weight: 700;
+  padding: 2px 5px;
+  border-radius: 3px;
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.cryo-stage-dark .tour-stop-badge {
+  background: #1e3a8a;
+  color: #e0f2fe;
+}
+
+.tour-stop-title {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--ink-primary);
+  white-space: nowrap;
+}
+
+.cryo-stage-dark .tour-stop-title {
+  color: #f8fafc;
+}
+
+.tour-stop-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.tour-dot-btn {
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: var(--ink-secondary);
+  font-size: 0.62rem;
+  font-weight: 700;
+  padding: 2px 5px;
+  border-radius: 3px;
+  cursor: pointer;
+}
+
+.tour-dot-btn:hover {
+  border-color: var(--cobalt);
+  color: var(--cobalt);
+}
+
+.tour-dot-btn.active {
+  background: var(--cobalt);
+  border-color: var(--cobalt);
+  color: #ffffff;
+}
+
+.cryo-stage-dark .tour-dot-btn {
+  background: #0f172a;
+  border-color: #334155;
+  color: #cbd5e1;
+}
+
+.cryo-stage-dark .tour-dot-btn.active {
+  background: #2563eb;
+  border-color: #60a5fa;
+  color: #ffffff;
+}
+
+.tour-exit-btn {
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: var(--ink-secondary);
+  font-size: 0.62rem;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 3px;
+  cursor: pointer;
+}
+
+.tour-exit-btn:hover {
+  border-color: var(--crimson);
+  background: #fff1f2;
+  color: var(--crimson);
+}
+
+.cryo-stage-dark .tour-exit-btn {
+  background: #0f172a;
+  border-color: #334155;
+  color: #e2e8f0;
+}
+
+.deep-workbench-sentinel {
+  width: 100%;
+  height: 16px;
+  pointer-events: none;
 }
 
 .stage-hud-tr {
@@ -2710,6 +2863,23 @@ input[type="range"] {
   .director-auto-btn {
     padding: 2px 5px;
     font-size: 0.61rem;
+  }
+
+  .stage-tour-btn,
+  .stage-sound-btn {
+    padding: 3px 6px;
+    font-size: 0.62rem;
+    gap: 3px;
+  }
+
+  .stage-tour-caption {
+    padding: 3px 6px;
+    gap: 4px;
+  }
+
+  .tour-stop-title {
+    font-size: 0.64rem;
+    white-space: normal;
   }
 
   .hud-action-btn {

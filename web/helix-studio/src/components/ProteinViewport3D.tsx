@@ -1,9 +1,11 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { startTransition, useEffect, useRef, useState } from 'react';
 import {
   BIOLAB_PHASES,
   BiolabPhaseId,
   getBiolabPhaseSpec,
 } from '../engines/biolabActivityDirector';
+import { HelixAudioFoley } from '../engines/helixAudioFoley';
+import { GUIDED_TOUR_STOPS, getGuidedTourStop } from '../engines/helixGuidedTour';
 import {
   ActiveMutationSpec,
   DockingResult,
@@ -82,7 +84,12 @@ export const ProteinViewport3D: React.FC<ProteinViewport3DProps> = ({
   const [measureMode, setMeasureMode] = useState<boolean>(false);
   const [activityPhase, setActivityPhase] = useState<BiolabPhaseId>('CRYO_SCAN');
   const [activityAutoCycle, setActivityAutoCycle] = useState<boolean>(true);
+  const [tourActive, setTourActive] = useState<boolean>(false);
+  const [tourStopIndex, setTourStopIndex] = useState<number>(0);
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(false);
   const [shaderInspectorOpen, setShaderInspectorOpen] = useState<boolean>(false);
+  const audioRef = useRef<HelixAudioFoley | null>(null);
+  const prevBindingStateRef = useRef<DockingResult['bindingState']>(docking.bindingState);
   const inspectorRef = useRef<{
     mountHud: (container: HTMLElement) => HTMLElement | null;
     unmountHud: () => void;
@@ -95,6 +102,32 @@ export const ProteinViewport3D: React.FC<ProteinViewport3DProps> = ({
   onSelectRef.current = onSelectResidue;
 
   const isDark = lightingMode === 'DARKFIELD';
+
+  // Opt-In Procedural Web Audio Foley lifecycle (muted by default; zero AudioContext until toggled ON)
+  useEffect(() => {
+    const foley = new HelixAudioFoley();
+    audioRef.current = foley;
+    return () => {
+      foley.dispose();
+      audioRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    audioRef.current?.setSuspended(isPaused);
+  }, [isPaused]);
+
+  useEffect(() => {
+    if (prevBindingStateRef.current === docking.bindingState) return;
+    prevBindingStateRef.current = docking.bindingState;
+    if (docking.bindingState === 'NANOMOLAR_LOCK') {
+      audioRef.current?.playHBondLockChord();
+    } else if (docking.bindingState === 'STERIC_CLASH') {
+      audioRef.current?.playStericClashAlert();
+    } else {
+      audioRef.current?.playLigandDockChime();
+    }
+  }, [docking.bindingState]);
 
   // Mount ONE persistent WebGL2 canvas + HelixCryoSceneController (never unmounts on tab/preset/mutation!)
   useEffect(() => {
@@ -120,13 +153,31 @@ export const ProteinViewport3D: React.FC<ProteinViewport3DProps> = ({
           measureMode,
           activityPhase,
           activityAutoCycle,
+          tourActive,
+          tourStopIndex,
         },
         {
           onSelectResidue: (resSeq, isPocket) => {
             onSelectRef.current(resSeq, isPocket);
           },
           onActivityPhaseChange: (nextPhase) => {
-            setActivityPhase(nextPhase);
+            startTransition(() => {
+              setActivityPhase(nextPhase);
+            });
+            audioRef.current?.playPhaseCue(nextPhase);
+          },
+          onTourStopChange: (nextStopIdx, recommendedPhase) => {
+            startTransition(() => {
+              setTourStopIndex(nextStopIdx);
+              setActivityPhase(recommendedPhase);
+              setActivityAutoCycle(false);
+            });
+            audioRef.current?.playTourStopCue(nextStopIdx);
+          },
+          onTourCancel: () => {
+            startTransition(() => {
+              setTourActive(false);
+            });
           },
           onHoverResidue: (res: ResidueNode | null) => {
             const box = hoverPillRef.current;
@@ -224,6 +275,8 @@ export const ProteinViewport3D: React.FC<ProteinViewport3DProps> = ({
       measureMode,
       activityPhase,
       activityAutoCycle,
+      tourActive,
+      tourStopIndex,
     });
   }, [
     structure,
@@ -240,16 +293,55 @@ export const ProteinViewport3D: React.FC<ProteinViewport3DProps> = ({
     measureMode,
     activityPhase,
     activityAutoCycle,
+    tourActive,
+    tourStopIndex,
   ]);
 
   useEffect(() => {
     if (cameraResetSeq > 0) {
+      setTourActive(false);
       setCameraPreset('POCKET');
       controllerRef.current?.resetCamera();
     }
   }, [cameraResetSeq]);
 
   const activePhaseSpec = getBiolabPhaseSpec(activityPhase);
+  const activeTourStop = getGuidedTourStop(tourStopIndex);
+
+  const handleToggleSound = () => {
+    const foley = audioRef.current;
+    if (!foley) return;
+    const nextOn = foley.toggle();
+    setSoundEnabled(nextOn);
+  };
+
+  const handleToggleTour = () => {
+    if (tourActive) {
+      startTransition(() => {
+        setTourActive(false);
+      });
+      return;
+    }
+    const firstStop = getGuidedTourStop(0);
+    startTransition(() => {
+      setTourStopIndex(0);
+      setTourActive(true);
+      setActivityPhase(firstStop.recommendedPhase);
+      setActivityAutoCycle(false);
+    });
+    audioRef.current?.playTourStopCue(0);
+  };
+
+  const handleSelectTourStop = (idx: number) => {
+    const stop = getGuidedTourStop(idx);
+    startTransition(() => {
+      setTourStopIndex(stop.index);
+      setTourActive(true);
+      setActivityPhase(stop.recommendedPhase);
+      setActivityAutoCycle(false);
+    });
+    audioRef.current?.playTourStopCue(stop.index);
+  };
 
   const statusTone =
     docking.bindingState === 'NANOMOLAR_LOCK'
@@ -294,8 +386,13 @@ export const ProteinViewport3D: React.FC<ProteinViewport3DProps> = ({
             <button
               key={preset}
               type="button"
-              className={`hud-btn ${cameraPreset === preset ? 'active' : ''}`}
-              onClick={() => setCameraPreset(preset)}
+              className={`hud-btn ${!tourActive && cameraPreset === preset ? 'active' : ''}`}
+              onClick={() => {
+                startTransition(() => {
+                  setTourActive(false);
+                  setCameraPreset(preset);
+                });
+              }}
             >
               {camLabels[preset]}
             </button>
@@ -367,7 +464,7 @@ export const ProteinViewport3D: React.FC<ProteinViewport3DProps> = ({
           </button>
         </div>
 
-        {/* Cryo-EM Living Lab Sequence Bar (Wave 18 Interactive Activity Director) */}
+        {/* Cryo-EM Living Lab Sequence Bar + Wave 19 Guided Tour & Opt-In Audio Foley */}
         <div className="hud-row-break">
           <div
             className="biolab-director-bar"
@@ -392,8 +489,11 @@ export const ProteinViewport3D: React.FC<ProteinViewport3DProps> = ({
                     aria-pressed={isSelected}
                     className={`director-step-btn ${isSelected ? 'active' : ''}`}
                     onClick={() => {
-                      setActivityPhase(spec.id);
-                      setActivityAutoCycle(false);
+                      startTransition(() => {
+                        setActivityPhase(spec.id);
+                        setActivityAutoCycle(false);
+                      });
+                      audioRef.current?.playPhaseCue(spec.id);
                     }}
                   >
                     <span className="director-step-num mono">{spec.stepCode}</span>
@@ -438,7 +538,151 @@ export const ProteinViewport3D: React.FC<ProteinViewport3DProps> = ({
               <span>{locale === 'vi' ? 'Tự Động' : 'Auto'}</span>
             </button>
           </div>
+
+          <div
+            className="hud-pill-group stage-media-pill-group"
+            role="group"
+            aria-label={locale === 'vi' ? 'Tham quan camera & âm thanh Cryo-EM' : 'Guided tour and Cryo-EM audio'}
+          >
+            <button
+              type="button"
+              data-testid="stage-tour-btn"
+              aria-pressed={tourActive}
+              className={`hud-btn stage-tour-btn ${tourActive ? 'active' : ''}`}
+              onClick={handleToggleTour}
+              title={
+                locale === 'vi'
+                  ? 'Tham quan 4 góc máy điện ảnh Cryo-EM'
+                  : '4-stop guided cinematic camera tour'
+              }
+            >
+              <svg
+                width="12"
+                height="12"
+                viewBox="0 0 16 16"
+                fill="none"
+                aria-hidden="true"
+                className="stage-pill-svg"
+              >
+                <circle cx="8" cy="8" r="5.6" stroke="currentColor" strokeWidth="1.5" />
+                <path
+                  d="M6.5 6.5 10.6 5.4 9.5 9.5 5.4 10.6 6.5 6.5Z"
+                  stroke="currentColor"
+                  strokeWidth="1.35"
+                  strokeLinejoin="round"
+                />
+              </svg>
+              <span>
+                {tourActive
+                  ? locale === 'vi'
+                    ? `Tham Quan ${activeTourStop.index + 1}/4`
+                    : `Tour ${activeTourStop.index + 1}/4`
+                  : locale === 'vi'
+                    ? 'Tham Quan'
+                    : 'Tour'}
+              </span>
+            </button>
+            <button
+              type="button"
+              data-testid="stage-sound-btn"
+              aria-pressed={soundEnabled}
+              className={`hud-btn stage-sound-btn mono ${soundEnabled ? 'active-sound' : ''}`}
+              onClick={handleToggleSound}
+              title={
+                locale === 'vi'
+                  ? 'Bật/Tắt âm thanh lý sinh tổng hợp Web Audio'
+                  : 'Toggle procedural Web Audio biophysics foley (muted by default)'
+              }
+            >
+              <svg
+                width="12"
+                height="12"
+                viewBox="0 0 16 16"
+                fill="none"
+                aria-hidden="true"
+                className="stage-pill-svg"
+              >
+                <path
+                  d="M2.6 6.1H5.4L8.8 3.2V12.8L5.4 9.9H2.6V6.1Z"
+                  stroke="currentColor"
+                  strokeWidth="1.45"
+                  strokeLinejoin="round"
+                />
+                {soundEnabled ? (
+                  <>
+                    <path
+                      d="M11.1 5.6A3.4 3.4 0 0 1 11.1 10.4"
+                      stroke="currentColor"
+                      strokeWidth="1.45"
+                      strokeLinecap="round"
+                    />
+                    <path
+                      d="M12.9 3.8A5.9 5.9 0 0 1 12.9 12.2"
+                      stroke="currentColor"
+                      strokeWidth="1.4"
+                      strokeLinecap="round"
+                    />
+                  </>
+                ) : (
+                  <path
+                    d="M11.2 6.0L14.0 10.0M14.0 6.0L11.2 10.0"
+                    stroke="currentColor"
+                    strokeWidth="1.45"
+                    strokeLinecap="round"
+                  />
+                )}
+              </svg>
+              <span>
+                {locale === 'vi'
+                  ? soundEnabled
+                    ? 'Âm: BẬT'
+                    : 'Âm: TẮT'
+                  : soundEnabled
+                    ? 'Sound: ON'
+                    : 'Sound: OFF'}
+              </span>
+            </button>
+          </div>
         </div>
+
+        {tourActive && (
+          <div className="hud-row-break">
+            <div
+              className="stage-tour-caption"
+              role="region"
+              aria-label={locale === 'vi' ? 'Điểm dừng tham quan camera' : 'Guided tour stop controls'}
+            >
+              <span className="tour-stop-badge mono">
+                {activeTourStop.stepCode}/{GUIDED_TOUR_STOPS.length.toString().padStart(2, '0')}
+              </span>
+              <span className="tour-stop-title">
+                {locale === 'vi' ? activeTourStop.labelVi : activeTourStop.labelEn}
+              </span>
+              <div className="tour-stop-dots" role="group" aria-label="Tour stops">
+                {GUIDED_TOUR_STOPS.map((st) => (
+                  <button
+                    key={st.id}
+                    type="button"
+                    className={`tour-dot-btn mono ${st.index === activeTourStop.index ? 'active' : ''}`}
+                    aria-label={locale === 'vi' ? st.labelVi : st.labelEn}
+                    aria-pressed={st.index === activeTourStop.index}
+                    onClick={() => handleSelectTourStop(st.index)}
+                  >
+                    {st.stepCode}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                className="tour-exit-btn mono"
+                onClick={handleToggleTour}
+                aria-label={locale === 'vi' ? 'Dừng tham quan' : 'Stop guided tour'}
+              >
+                {locale === 'vi' ? 'DỪNG' : 'STOP'}
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Top-Right Status Badges (Live Rule 3 FPS + CPU work ms, Binding State, Active Mutation) */}

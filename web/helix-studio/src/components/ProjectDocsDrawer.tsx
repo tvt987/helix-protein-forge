@@ -281,14 +281,18 @@ function renderInlineMarkdown(text: string, keyPrefix: string): React.ReactNode[
 
 export interface ProjectDocsDrawerProps {
   readonly locale?: Locale;
+  readonly initialOpen?: boolean;
 }
 
-export const ProjectDocsDrawer: React.FC<ProjectDocsDrawerProps> = ({ locale = 'en' }) => {
-  const [isOpen, setIsOpen] = useState<boolean>(false);
+export const ProjectDocsDrawer: React.FC<ProjectDocsDrawerProps> = ({
+  locale = 'en',
+  initialOpen = false,
+}) => {
+  const [isOpen, setIsOpen] = useState<boolean>(initialOpen);
   const [activeTab, setActiveTab] = useState<number>(0);
   const [copied, setCopied] = useState<boolean>(false);
   const bodyRef = useRef<HTMLDivElement | null>(null);
-  const didToggleRef = useRef<boolean>(false);
+  const didToggleRef = useRef<boolean>(initialOpen);
 
   const activeDoc = PROJECT_DOC_ENTRIES[activeTab] ?? PROJECT_DOC_ENTRIES[0];
 

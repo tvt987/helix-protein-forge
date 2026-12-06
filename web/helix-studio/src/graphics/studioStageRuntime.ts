@@ -1,8 +1,4 @@
 import * as THREE from 'three';
-import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { DisposableRegistry } from './proceduralPbrFoundry';
 
 export type RenderTier = 'high-gpu' | 'balanced-swiftshader';
@@ -36,6 +32,7 @@ declare global {
 
 export interface RenderTierProfile {
   readonly tier: RenderTier;
+  readonly isIntegrated: boolean;
   readonly rendererString: string;
   readonly vendorString: string;
   readonly maxDpr: number;
@@ -52,10 +49,10 @@ const INTEGRATED_GPU_PATTERN =
   /intel|iris|uhd\s+graphics|hd\s+graphics|arc\b|radeon\s+graphics|vega\s*[3-9]|adreno|mali|apple\s+m[1-9]/i;
 
 /**
- * StudioStageRuntime v2 GPU/SwiftShader profiler:
- * - Software rasterizers: balanced-swiftshader (maxDpr 1.0, shadowMapSize 512, paced 140ms)
- * - Integrated laptop GPUs: high-gpu (maxDpr <= 1.25, shadowMapSize 1024, cached shadows, no post bloom)
- * - Discrete GPUs: high-gpu (maxDpr <= 1.5, shadowMapSize 1024, cached shadows, no post bloom)
+ * StudioStageRuntime v2.1 Zero-Lag GPU/SwiftShader profiler (Wave 19):
+ * - Software rasterizers: balanced-swiftshader (maxDpr 1.0, shadowMapSize 256, paced 140ms, zero bloom)
+ * - Integrated laptop GPUs: high-gpu (maxDpr <= 1.25, shadowMapSize 512, cached shadows, zero bloom)
+ * - Discrete GPUs: high-gpu (maxDpr <= 1.5, shadowMapSize 1024, cached shadows, lazy dynamic bloom only if opted in)
  */
 export function detectRenderTier(
   gl: WebGLRenderingContext | WebGL2RenderingContext | null,
@@ -90,10 +87,11 @@ export function detectRenderTier(
   if (isSoftware) {
     return {
       tier: 'balanced-swiftshader',
+      isIntegrated: false,
       rendererString,
       vendorString,
       maxDpr: 1.0,
-      shadowMapSize: 512,
+      shadowMapSize: 256,
       enableBloom: false,
       minFrameIntervalMs: 140,
       shadowAutoUpdate: false,
@@ -106,10 +104,11 @@ export function detectRenderTier(
 
   return {
     tier: 'high-gpu',
+    isIntegrated,
     rendererString,
     vendorString,
     maxDpr: isIntegrated ? 1.25 : 1.5,
-    shadowMapSize: 1024,
+    shadowMapSize: isIntegrated ? 512 : 1024,
     enableBloom: false,
     minFrameIntervalMs: 0,
     shadowAutoUpdate: false,
@@ -193,6 +192,11 @@ export interface HalfResBloomOptions {
   readonly resolutionScale?: number;
 }
 
+/**
+ * Lazy dynamic-import Half-Res Bloom pipeline (Wave 19 Zero-Lag Bundle Hardening):
+ * Keeps EffectComposer / RenderPass / UnrealBloomPass / OutputPass completely out
+ * of the eager T=0 bundle and bypassed on SwiftShader + integrated GPUs.
+ */
 export function createHalfResBloomPipeline(
   renderer: THREE.WebGLRenderer,
   scene: THREE.Scene,
@@ -200,36 +204,77 @@ export function createHalfResBloomPipeline(
   options: HalfResBloomOptions = {},
 ): StagePostProcessor {
   const scale = options.resolutionScale ?? 0.5;
-  const size = renderer.getSize(new THREE.Vector2());
-  const composer = new EffectComposer(renderer);
-  const renderPass = new RenderPass(scene, camera);
-  const bloomPass = new UnrealBloomPass(
-    new THREE.Vector2(Math.max(1, Math.floor(size.x * scale)), Math.max(1, Math.floor(size.y * scale))),
-    options.strength ?? 0.28,
-    options.radius ?? 0.45,
-    options.threshold ?? 1.05,
-  );
-  const outputPass = new OutputPass();
+  const initialSize = renderer.getSize(new THREE.Vector2());
+  let pendingWidth = Math.max(1, Math.floor(initialSize.x));
+  let pendingHeight = Math.max(1, Math.floor(initialSize.y));
+  let isDisposed = false;
+  let activePipeline: StagePostProcessor | null = null;
 
-  composer.addPass(renderPass);
-  composer.addPass(bloomPass);
-  composer.addPass(outputPass);
+  void Promise.all([
+    import('three/examples/jsm/postprocessing/EffectComposer.js'),
+    import('three/examples/jsm/postprocessing/RenderPass.js'),
+    import('three/examples/jsm/postprocessing/UnrealBloomPass.js'),
+    import('three/examples/jsm/postprocessing/OutputPass.js'),
+  ])
+    .then(([composerMod, renderPassMod, bloomPassMod, outputPassMod]) => {
+      if (isDisposed) return;
+      const composer = new composerMod.EffectComposer(renderer);
+      const renderPass = new renderPassMod.RenderPass(scene, camera);
+      const bloomPass = new bloomPassMod.UnrealBloomPass(
+        new THREE.Vector2(
+          Math.max(1, Math.floor(pendingWidth * scale)),
+          Math.max(1, Math.floor(pendingHeight * scale)),
+        ),
+        options.strength ?? 0.28,
+        options.radius ?? 0.45,
+        options.threshold ?? 1.05,
+      );
+      const outputPass = new outputPassMod.OutputPass();
+
+      composer.addPass(renderPass);
+      composer.addPass(bloomPass);
+      composer.addPass(outputPass);
+      composer.setSize(pendingWidth, pendingHeight);
+
+      activePipeline = {
+        render(dt: number): void {
+          composer.render(dt);
+        },
+        setSize(width: number, height: number): void {
+          composer.setSize(width, height);
+          bloomPass.resolution.set(
+            Math.max(1, Math.floor(width * scale)),
+            Math.max(1, Math.floor(height * scale)),
+          );
+        },
+        dispose(): void {
+          bloomPass.dispose();
+          outputPass.dispose();
+          composer.dispose();
+        },
+      };
+    })
+    .catch(() => {
+      // Safe fallback to direct WebGL rendering if postprocessing chunk is unavailable
+    });
 
   return {
     render(dt: number): void {
-      composer.render(dt);
+      if (activePipeline) {
+        activePipeline.render(dt);
+      } else {
+        renderer.render(scene, camera);
+      }
     },
     setSize(width: number, height: number): void {
-      composer.setSize(width, height);
-      bloomPass.resolution.set(
-        Math.max(1, Math.floor(width * scale)),
-        Math.max(1, Math.floor(height * scale)),
-      );
+      pendingWidth = Math.max(1, Math.floor(width));
+      pendingHeight = Math.max(1, Math.floor(height));
+      activePipeline?.setSize(pendingWidth, pendingHeight);
     },
     dispose(): void {
-      bloomPass.dispose();
-      outputPass.dispose();
-      composer.dispose();
+      isDisposed = true;
+      activePipeline?.dispose();
+      activePipeline = null;
     },
   };
 }
@@ -486,6 +531,7 @@ export class StudioStageRuntime {
 
     if (
       this.activeTier === 'high-gpu' &&
+      !this.tierProfile.isIntegrated &&
       this.tierProfile.enableBloom &&
       options.enablePostBloomOnHighGpu === true
     ) {
