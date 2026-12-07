@@ -35,7 +35,7 @@ Ngay ở thanh trên cùng (`.cryo-masthead`), người dùng điều khiển c�
 
 ### 2.2. Thanh Điều Khiển Góc Trên Bên Trái (`stage-hud-tl`)
 - **4 Góc Máy Chuẩn (`Camera Presets`)**:
-  - `Pocket` (`Khe Gắn`): Góc nhìn tổng quan tối ưu thấy cả protein gấp cuộn, khe hoạt động, và Chuyên gia Sinh học Cấu trúc bên bàn Cryo-EM.
+  - `Pocket` (`Khe Gắn`): Góc nhìn tổng quan tối ưu thấy trọn vẹn protein gấp cuộn EGFR, khe hoạt động, cần quét lực nguyên tử Cryo-EM AFM, vòng kẹp quang học từ trường và vòng kẹp phân tử tự hành.
   - `Ribbon` (`Toàn Dải`): Lùi rộng toàn khung nhìn để bao quát toàn bộ khối dải băng cấu trúc bậc hai và bệ quang học.
   - `Cutaway` (`Cắt Lớp`): Cận cảnh macro (`radius = 15.2`) chui sát vào khe hoạt động để quan sát rõ từng cầu liên kết hydro và nguyên tử CPK của Osimertinib.
   - `Top` (`Đỉnh`): Góc nhìn từ trên trục chùm tia electron xuống tâm túi gắn kết.
@@ -59,18 +59,18 @@ Ngay ở thanh trên cùng (`.cryo-masthead`), người dùng điều khiển c�
 
 ---
 
-## 3. Quy Trình 4 Pha Phòng Thí Nghiệm Sống / Living Biolab 4-Phase Choreography
+## 3. Quy Trình 4 Pha Thiết Bị Nano Cryo-EM / Nanoscale Cryo-EM 4-Phase Choreography
 
-Dải điều khiển `LAB SEQ` (`CRYO-EM`) ngay phía dưới nhóm góc máy điều phối trực tiếp bộ đạo diễn **Wave 18 Biolab Activity Director** (`biolabActivityDirector.ts`). Mỗi pha kéo dài `6.5` giây ở chế độ `Auto` (`Tự Động`), hoặc bạn có thể nhấp trực tiếp vào từng bước `01..04` để khóa pha và quan sát kỹ từng chuyển động:
+Dải điều khiển `CRYO SEQ` (`CRYO-EM`) ngay phía dưới nhóm góc máy điều phối trực tiếp bộ đạo diễn **Cryo-EM Activity Director** (`biolabActivityDirector.ts`). Mỗi pha kéo dài `6.5` giây ở chế độ `Auto` (`Tự Động`), hoặc bạn có thể nhấp trực tiếp vào từng bước `01..04` để khóa pha và quan sát kỹ từng chuyển động tỷ lệ Angstrom:
 
-| Pha / Phase | Mã Bước | Màu Chủ Đạo | Diễn Biến Trên Sân Khấu 3D & Hành Động Của Lead Structural Biologist |
+| Pha / Phase | Mã Bước | Màu Chủ Đạo | Diễn Biến Thiết Bị Nano Cryo-EM & Kẹp Phân Tử Trên Sân Khấu 3D |
 | --- | --- | --- | --- |
-| **Cryo-EM Scan** (`Quét Kính Hiển Vi Cryo-EM`) | `01` | `#0284c7` (Cyan) | Chùm tia electron hình nón và vòng quét mật độ kép quét dọc từ trên xuống dưới qua toàn bộ cấu trúc **EGFR Kinase 4ZAU** ở độ phân giải bản đồ `2.1 A`. **Lead Structural Biologist** nâng bút chỉ thị phân tử (Molecular Stylus) chiếu tia ngắm vào khe hoạt động, tay trái điều chỉnh bàn kính Cryo-EM trong khi đầu dò phân tử thuốc đang chờ sẵn tại vòng phóng phía trên bên phải. |
-| **Ligand Dock** (`Gắn Phân Tử Thuốc`) | `02` | `#0d9488` (Teal) | Phễu dẫn đường tĩnh điện cong (`CatmullRomCurve3`) phát sáng rực rỡ với `12` hạt dẫn hướng chạy liên tục. Đầu dò phân tử **Osimertinib** trượt mượt từ cổng phóng đi sâu vào đúng tâm khe hoạt động của `4ZAU`. **Lead Structural Biologist** hướng góc nhìn tập trung sát về túi gắn kết và nâng cao bút chỉ thị dẫn hướng quỹ đạo gắn kết. |
-| **H-Bond Lock** (`Khóa Liên Kết Hydro`) | `03` | `#d97706` (Amber-Gold) | Phối tử đạt điểm khóa `ligandDockT = 1.0`. `6` cầu liên kết hydro vàng-ngọc lục bảo nối trực tiếp từ lõi thuốc tới các mỏ neo acid amin thật (`Thr790`, `Met793`, `Cys795`, `Lys745`, `Asp855`) bùng sáng kèm `18` hạt xung năng lượng và vòng khóa kép quanh túi gắn. **Lead Structural Biologist** gật đầu xác nhận biểu cảm (kèm nhướn nhẹ lông mày) khi kiểm tra khóa liên kết hydro. |
-| **Lead Validated** (`Xác Nhận Ứng Viên Thuốc`) | `04` | `#059669` (Emerald) | Vương miện hào quang ngọc lục bảo trên đỉnh phân tử protein, vòng xác nhận quanh bàn Cryo-EM, và `8` khối kim cương quỹ đạo đồng loạt tỏa sáng, khẳng định ứng viên đạt chuẩn ái lực nanomolar và độ bền cấu trúc gấp cuộn. **Lead Structural Biologist** đứng thẳng tự tin hướng 3/4 về phía người xem và bàn điều khiển. |
+| **Cryo-EM Probe** (`Đầu Dò Cryo-EM`) | `01` | `#0284c7` (Cyan) | Cần quét lực nguyên tử sapphire-titan (**Cryo-EM AFM Scanning Probe**) trượt dọc theo trục Z, chiếu mặt phẳng cắt lớp ánh sắc cầu vồng `2.1 A` kèm lưới chia vạch Angstrom và vòng kẹp quang học từ trường quét qua toàn bộ dải xoắn **EGFR Kinase 4ZAU**. Vòng kẹp phân tử tự hành (**Molecular Chaperone Nanocarrier**) giữ **Osimertinib** sẵn sàng tại cổng phóng tĩnh điện. |
+| **Tweezers Dock** (`Kẹp Quang Học`) | `02` | `#0d9488` (Teal) | Phễu dẫn đường tĩnh điện cong (`CatmullRomCurve3`) phát sáng rực rỡ với `12` hạt dẫn hướng chạy liên tục. Vòng kẹp phân tử tự hành với `3` ngàm kẹp quang học có khớp dẫn **Osimertinib** trượt mượt từ cổng phóng đi sâu vào đúng tâm túi cổng **Thr790** của `4ZAU`, đồng thời vòng kẹp quang học từ trường co khít lấy khe gắn kết và đầu dò AFM khóa mục tiêu giao thoa. |
+| **H-Bond Bridges** (`Cầu Liên Kết H`) | `03` | `#d97706` (Amber-Gold) | Phối tử đạt điểm khóa `ligandDockT = 1.0`, `3` ngàm kẹp phân tử mở rộng sạch sẽ giải phóng **Osimertinib**. `6` cầu liên kết hydro vàng-ngọc lục bảo nối trực tiếp từ lõi thuốc tới các mỏ neo acid amin thật (`Thr790`, `Met793`, `Cys795`, `Lys745`, `Asp855`) bùng sáng kèm `18` hạt xung năng lượng và vòng khóa pha kép. |
+| **EGFR Pocket** (`Túi Gắn EGFR`) | `04` | `#059669` (Emerald) | Vương miện hào quang ngọc lục bảo trên đỉnh phân tử protein, vòng xác nhận trên mặt bàn quang học, và `8` lăng kính khóa pha đồng loạt tỏa sáng, khẳng định phức hợp **EGFR-Osimertinib** đạt chuẩn ái lực nanomolar. Nếu người dùng kích hoạt va chạm `Clash` hoặc đột biến kháng thuốc `T790M`, vòng kẹp phân tử lập tức **giật lùi**, mở ngàm phòng vệ và phát sóng cảnh báo màu đỏ thẫm. |
 
-> **Mẹo thao tác / Tip:** Khi bạn nhấp chọn thủ công một pha (ví dụ `03 H-Bond Lock`), nút `Auto` tự động tắt để giữ nguyên trạng thái pha đó cho bạn xoay camera và phóng cận cảnh. Nhấp lại `Auto` bất cứ lúc nào để tiếp tục chu trình trình diễn tự động.
+> **Mẹo thao tác / Tip:** Khi bạn nhấp chọn thủ công một pha (ví dụ `03 H-Bond Bridges`) hoặc bật nút **`Tour`** (`Tham Quan 4 Điểm`: *Cryo-EM AFM Scanning Probe -> Ligand Docking Tweezers -> H-Bond Bridges & Thr790 Cleft -> Full EGFR Pocket & Cryo Stage*), nút `Auto` tự động tắt để giữ nguyên trạng thái pha đó cho bạn xoay camera và phóng cận cảnh. Nhấp lại `Auto` bất cứ lúc nào để tiếp tục chu trình trình diễn tự động.
 
 ---
 

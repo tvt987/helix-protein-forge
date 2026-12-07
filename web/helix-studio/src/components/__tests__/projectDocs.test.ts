@@ -43,16 +43,20 @@ describe('Helix Protein Forge Wave 18 Documentation Dossier', () => {
     expect(webDoc01).toContain('EGFR Kinase Domain');
     expect(webDoc01).toContain('4ZAU');
     expect(webDoc01).toContain('Osimertinib');
-    expect(webDoc01).toContain('Lead Structural Biologist');
+    expect(webDoc01).toContain('Atomic-Force Scanning Probe');
+    expect(webDoc01).toContain('Molecular Chaperone Nanocarrier');
+    expect(webDoc01).not.toContain('Lead Structural Biologist');
 
-    expect(webDoc02).toContain('Lead Structural Biologist');
-    expect(webDoc02).toContain('Cryo-EM Scan');
-    expect(webDoc02).toContain('Ligand Dock');
-    expect(webDoc02).toContain('H-Bond Lock');
-    expect(webDoc02).toContain('Lead Validated');
+    expect(webDoc02).toContain('Cryo-EM AFM Scanning Probe');
+    expect(webDoc02).toContain('Molecular Chaperone Nanocarrier');
+    expect(webDoc02).toContain('Cryo-EM Probe');
+    expect(webDoc02).toContain('Tweezers Dock');
+    expect(webDoc02).toContain('H-Bond Bridges');
+    expect(webDoc02).toContain('EGFR Pocket');
     expect(webDoc02).toContain('EGFR Kinase');
     expect(webDoc02).toContain('4ZAU');
     expect(webDoc02).toContain('Osimertinib');
+    expect(webDoc02).not.toContain('Lead Structural Biologist');
 
     expect(webDoc03).toContain('FastAPI');
     expect(webDoc03).toContain('Three.js');

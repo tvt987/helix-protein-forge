@@ -9,7 +9,7 @@
 | Lớp Hệ Thống / Layer | Công Nghệ & Phiên Bản Chính Xác / Exact Stack & Versions | Vai Trò Kiến Trúc / Architectural Role |
 | --- | --- | --- |
 | **Frontend Core** | React `^18.3.1`, ReactDOM `^18.3.1`, TypeScript `^5.6.3` (`strict: true`, ES2022) | Giao diện điều khiển phản hồi tức thì, đồng bộ trạng thái song ngữ `EN / VI` với `useDeferredValue` & `startTransition`. |
-| **3D Graphics Engine** | Three.js `^0.170.0` (`@types/three ^0.170.0`), WebGL2, Custom GLSL | Dựng dải băng polypeptide liên tục khung Bishop, lớp bề mặt APBS Connolly SAS, hệ nhân vật Living Cryo-EM Biolab & PMREM IBL. |
+| **3D Graphics Engine** | Three.js `^0.170.0` (`@types/three ^0.170.0`), WebGL2, Custom GLSL | Dựng dải băng polypeptide liên tục khung Bishop, lớp bề mặt APBS Connolly SAS, cụm thiết bị nano Cryo-EM AFM & kẹp phân tử tự hành, cùng PMREM IBL. |
 | **Build & Bundling** | Vite `^6.0.3`, `@vitejs/plugin-react ^4.3.4`, Rollup `manualChunks` | Phân tách mã nguồn thông minh (`react`, `three`, `graphics-aaa`, `workbench-deep`, `helix-wave13-tools`) + lazy loading `React.lazy`. |
 | **Frontend Testing** | Vitest `^2.1.8` (runtime `v2.1.9`), Node `22` | Kiểm thử đơn vị, đối chiếu Golden Vectors 1:1 với Python, kiểm tra OWASP CSP, SAST zero-XSS, zero-emoji, và parity từ điển `EN/VI`. |
 | **Backend Service** | Python `3.12`, FastAPI `0.115.6`, Uvicorn `0.34.0`, Pydantic `2.10.4` | API REST lý sinh chuẩn OpenAPI `3.1.0` (`11` tuyến đường, chạy cổng `8006`) cho tích hợp hệ thống bên ngoài và tính toán phía máy chủ. |
@@ -94,7 +94,7 @@ Dịch vụ FastAPI v3.0.0 công bố đầy đủ **11 endpoint** đặc tả t
 ### 4.1. Hình Học Hữu Cơ Liên Tục & Hệ Thống Shader GLSL
 - **Dải băng Bishop Frame liên tục (`buildSculptedProteinRibbonGeometry`)**: Tạo đúng **một** `BufferGeometry` duy nhất cho toàn bộ chuỗi polypeptide bằng phép tịnh tiến song song (parallel-transport Bishop frame) với tiết diện siêu elip vát cạnh và mũi tên 3D tự động loe ở đầu C của mỗi phiến Beta. Khi đổi chế độ màu (`pLDDT` / `Hydro` / `SS`), hàm `updateRibbonVertexColors` ghi trực tiếp vào thuộc tính `aColor` mà **không dựng lại hình học**.
 - **Vỏ Connolly SAS tiết kiệm đa giác**: Khởi tạo từ `IcosahedronGeometry(1.0, 4)` (`5,120` tam giác — luôn dưới ngân sách `6,000` tam giác), chiếu lên đường bao metaball của các acid amin và tính sẵn `aPotential` một lần mỗi khi đổi mục tiêu/pH/đột biến.
-- **7 Custom GLSL Shaders trực tiếp trên GPU**:
+- **8 Custom GLSL Shaders trực tiếp trên GPU**:
   1. `CryoStudioCycloramaGLSL` (vòm phông chuyển sắc Daylight / Darkfield)
   2. `CryoOpticalStageGLSL` (mặt bàn quang học thạch anh có chia vạch Angstrom)
   3. `BiopolymerSubsurfaceRibbonGLSL` (tán xạ dưới bề mặt cho dải băng protein)
@@ -102,11 +102,12 @@ Dịch vụ FastAPI v3.0.0 công bố đầy đủ **11 endpoint** đặc tả t
   5. `PhotonicHBondBeamGLSL` (tia liên kết hydro và tia cảnh báo va chạm không gian)
   6. `VolumetricFieldGLSL` (vòng khẩu độ quang học quanh khe hoạt động)
   7. `CryoElectronBeamConeGLSL` (nón chùm tia electron với hiệu ứng Fresnel rim và dải sóng quét dọc trong `LivingBiolabActors`)
+  8. `CryoTomographyScanPlaneGLSL` (mặt phẳng cắt lớp Cryo-EM ánh sắc cầu vồng với lưới chia vạch Angstrom và tia quét phương vị)
 - **6 Bộ Texture PBR Sinh Thủ Tục (`proceduralPbrFoundry.ts`) & Dual PMREM IBL**: Tạo bản đồ `map`, `normalMap` (`normalScale <= 0.24`), `roughnessMap`, `metalnessMap` bằng hạt giống xác định (`brushed-titanium`, `sapphire-ceramic`, `alabaster-deck`, `optical-breadboard`, `enamel-sidechain`, `cpk-ceramic`), chiếu sáng môi trường bằng `ClinicalDaylightPMREM` và `ObsidianLabPMREM`.
-- **Tối ưu Draw Call bằng `InstancedMesh`**: Toàn bộ `12` kẹp mẫu vật, `14` phân tử nước `H2O` (O + 28 H), `12` hạt dẫn đường phối tử, `18` hạt xung H-bond, và `8` kim cương xác nhận đều gom vào `InstancedMesh`.
+- **Tối ưu Draw Call bằng `InstancedMesh`**: Toàn bộ `12` kẹp mẫu vật, `12` vạch chia Angstrom trên vòng quét, `14` phân tử nước `H2O` (O + 28 H), `12` hạt dẫn đường phối tử, `18` hạt xung H-bond, và `8` lăng kính khóa pha đều gom vào `InstancedMesh`.
 
 ### 4.2. Chiếu Sáng 0 PointLights & Kiến Trúc Anti-Lag (`StudioStageRuntime`)
-- **Chính sách 0 PointLights**: Toàn bộ cảnh 3D và 5 cụm nhân vật sống chỉ sử dụng đúng 1 `HemisphereLight` + 2 `DirectionalLight` (Key Light đổ bóng với `shadowMap.autoUpdate = false` chỉ cập nhật khi đổi hình học, cùng Rim Light màu cyan). Toàn bộ điểm phát sáng cục bộ trên bàn Cryo-EM, đầu bút chỉ thị, và hào quang đều dùng vật liệu `emissive` / shader `O(1)` thay cho `PointLight`.
+- **Chính sách 0 PointLights**: Toàn bộ cảnh 3D và 5 cụm thiết bị nano Cryo-EM chỉ sử dụng đúng 1 `HemisphereLight` + 2 `DirectionalLight` (Key Light đổ bóng với `shadowMap.autoUpdate = false` chỉ cập nhật khi đổi hình học, cùng Rim Light màu cyan). Toàn bộ điểm phát sáng cục bộ trên cần quét AFM, đầu ngàm kẹp quang học, mặt cắt tomography và hào quang đều dùng vật liệu `emissive` / shader `O(1)` thay cho `PointLight`.
 - **Tự động phân tầng GPU vs SwiftShader (`detectRenderTier`)**:
   - **Hardware GPU (`high-gpu`)**: `maxDpr` `1.25` (iGPU) hoặc `1.5` (dGPU), `shadowMapSize = 1024`, tự hạ `adaptiveDprScale` (`0.85 -> 0.72`) nếu phát hiện chuỗi 6 khung chậm liên tiếp (`> 22 ms`).
   - **Software Rasterizer (`balanced-swiftshader`)**: Phát hiện `SwiftShader` / `llvmpipe` / `Mesa` qua `WEBGL_debug_renderer_info`, tự khóa `maxDpr = 1.0`, `shadowMapSize = 512`, điều nhịp `swiftshaderMinFrameIntervalMs = 140`, và áp dụng đồng bộ bất đồng bộ WebGL2 **`fenceSync` + `clientWaitSync`** để không bao giờ làm nghẽn hàng đợi lệnh trình duyệt.

@@ -12,7 +12,7 @@ import {
 } from './biolabActivityDirector';
 
 describe('biolabActivityDirector', () => {
-  it('defines 4 bilingual Cryo-EM living lab phases in exact sequence', () => {
+  it('defines 4 bilingual nanoscale Cryo-EM instrument phases in exact sequence', () => {
     expect(BIOLAB_PHASES).toHaveLength(4);
     expect(BIOLAB_PHASE_ORDER).toEqual([
       'CRYO_SCAN',
@@ -21,14 +21,14 @@ describe('biolabActivityDirector', () => {
       'LEAD_VALIDATED',
     ]);
 
-    expect(getBiolabPhaseSpec('CRYO_SCAN').labelEn).toBe('Cryo-EM Scan');
-    expect(getBiolabPhaseSpec('CRYO_SCAN').labelVi).toBe('Quét Kính Hiển Vi Cryo-EM');
-    expect(getBiolabPhaseSpec('LIGAND_DOCK').labelEn).toBe('Ligand Dock');
-    expect(getBiolabPhaseSpec('LIGAND_DOCK').labelVi).toBe('Gắn Phân Tử Thuốc');
-    expect(getBiolabPhaseSpec('HBOND_LOCK').labelEn).toBe('H-Bond Lock');
-    expect(getBiolabPhaseSpec('HBOND_LOCK').labelVi).toBe('Khóa Liên Kết Hydro');
-    expect(getBiolabPhaseSpec('LEAD_VALIDATED').labelEn).toBe('Lead Validated');
-    expect(getBiolabPhaseSpec('LEAD_VALIDATED').labelVi).toBe('Xác Nhận Ứng Viên Thuốc');
+    expect(getBiolabPhaseSpec('CRYO_SCAN').labelEn).toBe('Cryo-EM Probe');
+    expect(getBiolabPhaseSpec('CRYO_SCAN').labelVi).toBe('Đầu Dò Cryo-EM');
+    expect(getBiolabPhaseSpec('LIGAND_DOCK').labelEn).toBe('Tweezers Dock');
+    expect(getBiolabPhaseSpec('LIGAND_DOCK').labelVi).toBe('Kẹp Quang Học');
+    expect(getBiolabPhaseSpec('HBOND_LOCK').labelEn).toBe('H-Bond Bridges');
+    expect(getBiolabPhaseSpec('HBOND_LOCK').labelVi).toBe('Cầu Liên Kết H');
+    expect(getBiolabPhaseSpec('LEAD_VALIDATED').labelEn).toBe('EGFR Pocket');
+    expect(getBiolabPhaseSpec('LEAD_VALIDATED').labelVi).toBe('Túi Gắn EGFR');
   });
 
   it('cycles smoothly across all 4 phases when autoCycle is enabled and tracks cycleCount', () => {
@@ -67,11 +67,14 @@ describe('biolabActivityDirector', () => {
     expect(state.phase).toBe('HBOND_LOCK');
   });
 
-  it('produces distinct choreography telemetry across Scan, Dock, H-Bond Lock, and Lead Validated', () => {
+  it('produces distinct nanoscale Cryo-EM AFM Probe, Tweezers, H-Bond Lock, and EGFR Pocket choreography', () => {
     const scanState = advanceBiolabDirector(createBiolabDirectorState('CRYO_SCAN', false), 0.25);
     const scanFrame = evaluateBiolabChoreography(scanState);
     expect(scanFrame.scanConeIntensity).toBeGreaterThan(0.7);
+    expect(scanFrame.afmBeamIntensity).toBeGreaterThan(0.7);
     expect(scanFrame.ligandDockT).toBeLessThan(0.15);
+    expect(scanFrame.chaperoneGrip).toBeGreaterThan(0.8);
+    expect(scanFrame.recoilIntensity).toBe(0);
     expect(scanFrame.validationHaloIntensity).toBe(0);
 
     let dockState = selectBiolabPhase(scanState, 'LIGAND_DOCK');
@@ -81,17 +84,55 @@ describe('biolabActivityDirector', () => {
     const dockFrame = evaluateBiolabChoreography(dockState);
     expect(dockFrame.ligandDockT).toBeGreaterThan(0.75);
     expect(dockFrame.guidanceArcIntensity).toBeGreaterThan(0.85);
-    expect(dockFrame.stylusBeamIntensity).toBeGreaterThan(0.8);
+    expect(dockFrame.afmArmReach).toBeGreaterThan(0.85);
+    expect(dockFrame.tweezersApertureScale).toBeLessThan(0.85);
 
     const lockState = advanceBiolabDirector(selectBiolabPhase(dockState, 'HBOND_LOCK'), 0.2);
     const lockFrame = evaluateBiolabChoreography(lockState);
     expect(lockFrame.ligandDockT).toBe(1.0);
+    expect(lockFrame.chaperoneGrip).toBeLessThan(0.2);
     expect(lockFrame.hbondLockIntensity).toBeGreaterThan(0.65);
 
     const valState = advanceBiolabDirector(selectBiolabPhase(lockState, 'LEAD_VALIDATED'), 0.2);
     const valFrame = evaluateBiolabChoreography(valState);
     expect(valFrame.ligandDockT).toBe(1.0);
     expect(valFrame.validationHaloIntensity).toBeGreaterThan(0.75);
+    expect(valFrame.instrumentAccentHex).toBe('#059669');
+  });
+
+  it('cleanly recoils the Molecular Chaperone Nanocarrier on Steric Clash and T790M Resistance', () => {
+    const lockedState = advanceBiolabDirector(
+      createBiolabDirectorState('HBOND_LOCK', false),
+      0.3,
+    );
+
+    const wtFrame = evaluateBiolabChoreography(lockedState, {
+      isStericClash: false,
+      hasResistanceMutation: false,
+    });
+    expect(wtFrame.ligandDockT).toBe(1.0);
+    expect(wtFrame.recoilIntensity).toBe(0);
+    expect(wtFrame.hbondLockIntensity).toBeGreaterThan(0.65);
+
+    const clashFrame = evaluateBiolabChoreography(lockedState, {
+      isStericClash: true,
+      hasResistanceMutation: false,
+    });
+    expect(clashFrame.recoilIntensity).toBe(1.0);
+    expect(clashFrame.ligandDockT).toBeLessThan(0.45);
+    expect(clashFrame.chaperoneGrip).toBe(0);
+    expect(clashFrame.hbondLockIntensity).toBeLessThan(0.15);
+    expect(clashFrame.validationHaloIntensity).toBe(0);
+    expect(clashFrame.instrumentAccentHex).toBe('#e11d48');
+
+    const t790mFrame = evaluateBiolabChoreography(lockedState, {
+      isStericClash: false,
+      hasResistanceMutation: true,
+    });
+    expect(t790mFrame.recoilIntensity).toBeGreaterThan(0.5);
+    expect(t790mFrame.ligandDockT).toBeLessThan(0.62);
+    expect(t790mFrame.validationHaloIntensity).toBe(0);
+    expect(t790mFrame.instrumentAccentHex).toBe('#e11d48');
   });
 
   it('safely clamps negative, NaN, or extreme delta times', () => {

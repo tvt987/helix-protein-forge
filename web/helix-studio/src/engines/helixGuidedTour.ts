@@ -1,11 +1,11 @@
 /**
- * Wave 19 4-Stop Guided Cinematic Camera Tour Kinematics for Helix Protein Forge.
+ * Wave 21A 4-Stop Guided Cinematic Camera Tour Kinematics for Helix Protein Forge.
  *
- * Glides smoothly across 4 domain-authentic structural-biology landmarks:
- *   01. Alpha-Helix Fold Ribbon
- *   02. Structural Biologist & Cryo Console
- *   03. Active Binding Pocket & Ligand Dock
- *   04. Full Cryo-EM Stage
+ * Glides smoothly across 4 domain-authentic nanoscale cryo-EM landmarks:
+ *   01. Cryo-EM AFM Scanning Probe
+ *   02. Ligand Docking Tweezers
+ *   03. H-Bond Bridges & Thr790 Cleft
+ *   04. Full EGFR Pocket & Cryo Stage
  *
  * Pure deterministic TypeScript (zero Three.js allocations, safe dt clamping).
  */
@@ -13,10 +13,10 @@
 import type { BiolabPhaseId } from './biolabActivityDirector';
 
 export type GuidedTourStopId =
-  | 'ALPHA_HELIX'
-  | 'BIOLOGIST_CONSOLE'
-  | 'ACTIVE_POCKET'
-  | 'FULL_CRYO_STAGE';
+  | 'CRYO_EM_PROBE'
+  | 'LIGAND_TWEEZERS'
+  | 'HBOND_BRIDGES'
+  | 'FULL_EGFR_POCKET';
 
 export interface GuidedTourStopSpec {
   readonly id: GuidedTourStopId;
@@ -57,62 +57,62 @@ export interface GuidedTourCameraPose {
 
 export const GUIDED_TOUR_STOPS: readonly GuidedTourStopSpec[] = [
   {
-    id: 'ALPHA_HELIX',
+    id: 'CRYO_EM_PROBE',
     index: 0,
     stepCode: '01',
     durationSec: 5.2,
-    labelEn: 'Alpha-Helix Fold Ribbon',
-    labelVi: 'Dải Xoắn Alpha-Helix',
-    captionEn: 'Sculpted pLDDT polypeptide helices & Cryo-EM density beam',
-    captionVi: 'Dải xoắn polypeptide theo pLDDT & chùm tia Cryo-EM',
-    theta: 1.04,
-    phi: 1.06,
-    radius: 25.5,
-    lookAt: [-1.2, 1.35, 0.45],
-    driftThetaPerSec: 0.08,
+    labelEn: 'Cryo-EM AFM Scanning Probe',
+    labelVi: 'Đầu Dò Quét Lực Cryo-EM',
+    captionEn: 'Sapphire-titanium atomic-force gantry sweeping 2.1 A tomography plane & Angstrom reticles',
+    captionVi: 'Cần quét lực nguyên tử sapphire-titan chiếu mặt cắt Cryo-EM 2.1 A & lưới Angstrom',
+    theta: 0.32,
+    phi: 1.22,
+    radius: 28.5,
+    lookAt: [4.6, -0.4, 0.2],
+    driftThetaPerSec: 0.06,
     recommendedPhase: 'CRYO_SCAN',
   },
   {
-    id: 'BIOLOGIST_CONSOLE',
+    id: 'LIGAND_TWEEZERS',
     index: 1,
     stepCode: '02',
     durationSec: 5.2,
-    labelEn: 'Structural Biologist & Cryo Console',
-    labelVi: 'Nhà Sinh Học & Bảng Cryo-EM',
-    captionEn: 'Lead researcher inspecting live 2.1 A Fourier electron-density glass console',
-    captionVi: 'Trưởng nhóm phân tích mật độ electron 2.1 A trên bảng Cryo-EM',
-    theta: -0.22,
-    phi: 1.38,
-    radius: 16.4,
-    lookAt: [15.4, -5.7, -1.2],
-    driftThetaPerSec: 0.045,
-    recommendedPhase: 'CRYO_SCAN',
+    labelEn: 'Ligand Docking Tweezers',
+    labelVi: 'Kẹp Quang Học Gắn Ligand',
+    captionEn: 'Autonomous molecular chaperone nanocarrier guiding Osimertinib into the Thr790 cleft',
+    captionVi: 'Vòng kẹp phân tử tự hành dẫn Osimertinib theo phễu tĩnh điện vào khe Thr790',
+    theta: 0.58,
+    phi: 1.18,
+    radius: 21.8,
+    lookAt: [2.6, 1.3, 1.6],
+    driftThetaPerSec: 0.065,
+    recommendedPhase: 'LIGAND_DOCK',
   },
   {
-    id: 'ACTIVE_POCKET',
+    id: 'HBOND_BRIDGES',
     index: 2,
     stepCode: '03',
     durationSec: 5.2,
-    labelEn: 'Active Binding Pocket & Ligand Dock',
-    labelVi: 'Túi Gắn Kết & Phân Tử Ligand',
-    captionEn: 'Macro APBS cleft cutaway with Osimertinib pharmacophore & H-bond lock',
-    captionVi: 'Cận cảnh mặt cắt APBS với phân tử thuốc & cầu liên kết hydro',
+    labelEn: 'H-Bond Bridges & Thr790 Cleft',
+    labelVi: 'Cầu Liên Kết Hydro & Khe Thr790',
+    captionEn: 'Macro APBS pocket cutaway with emerald hydrogen-bond locks & magnetic tweezers ring',
+    captionVi: 'Cận cảnh mặt cắt APBS với cầu liên kết hydro ngọc lục bảo & vòng kẹp từ trường',
     theta: 0.4,
     phi: 1.24,
     radius: 17.6,
     lookAt: [0.25, 0.22, 0.35],
-    driftThetaPerSec: 0.09,
-    recommendedPhase: 'LIGAND_DOCK',
+    driftThetaPerSec: 0.085,
+    recommendedPhase: 'HBOND_LOCK',
   },
   {
-    id: 'FULL_CRYO_STAGE',
+    id: 'FULL_EGFR_POCKET',
     index: 3,
     stepCode: '04',
     durationSec: 5.2,
-    labelEn: 'Full Cryo-EM Stage',
-    labelVi: 'Toàn Cảnh Sân Khấu Cryo-EM',
-    captionEn: 'Validated nanomolar complex across optical plinth & biolab observation bay',
-    captionVi: 'Toàn cảnh phức hợp nanomolar xác nhận trên bàn quang học Cryo-EM',
+    labelEn: 'Full EGFR Pocket & Cryo Stage',
+    labelVi: 'Toàn Cảnh Túi EGFR & Bàn Cryo-EM',
+    captionEn: 'Validated nanomolar EGFR-Osimertinib complex across optical plinth & cryo-EM emitter array',
+    captionVi: 'Toàn cảnh phức hợp EGFR-Osimertinib nanomolar trên bàn quang học & hệ đầu dò Cryo-EM',
     theta: 0.48,
     phi: 1.18,
     radius: 42.4,

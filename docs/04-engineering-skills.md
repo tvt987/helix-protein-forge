@@ -40,11 +40,11 @@
 - **Hình Học Tham Số Không Xoắn Vặn (Parallel-Transport Bishop Frames)**:
   - Lập trình trình dựng lưới `BufferGeometry` thủ công bằng khung Bishop dọc đường cong `CatmullRomCurve3` kết hợp tiết diện siêu elip và mũi tên Beta-Sheet 3D, loại bỏ hoàn toàn hiện tượng xoắn đột ngột của khung Frenet-Serret và cho phép đổi màu đỉnh tại chỗ (`O(V)`) không cần tái tạo lưới.
 - **Lập Trình Custom GLSL Shaders**:
-  - Viết và điều phối **7 shader GLSL chuyên dụng** (subsurface biopolymer ribbon, cutaway APBS electrostatic surface với cắt bán cầu thời gian thực, photonic H-bond / clash beams, volumetric aperture field, optical stage plate, studio cyclorama, và nón tia electron Fresnel `CryoElectronBeamConeGLSL`).
+  - Viết và điều phối **8 shader GLSL chuyên dụng** (subsurface biopolymer ribbon, cutaway APBS electrostatic surface với cắt bán cầu thời gian thực, photonic H-bond / clash beams, volumetric aperture field, optical stage plate, studio cyclorama, nón tia electron Fresnel `CryoElectronBeamConeGLSL`, và mặt phẳng cắt lớp ánh sắc `CryoTomographyScanPlaneGLSL`).
 - **Tổng Hợp Vật Liệu PBR & Môi Trường IBL Thủ Tục**:
   - Tạo 6 bộ bản đồ PBR (`albedo`, `normal`, `roughness`, `metalness`) bằng thuật toán hạt giống xác định không cần tải tệp ảnh ngoài, kết hợp nướng trước **PMREM Environment Maps** cho hai bối cảnh `ClinicalDaylight` và `ObsidianLab`.
-- **Đạo Diễn Hoạt Động & Nhân Vật 3D Sống Động (Living World Choreography)**:
-  - Tách biệt hoàn toàn logic trạng thái đạo diễn thuần TypeScript (`biolabActivityDirector.ts` — dễ kiểm thử đơn vị 100% không cần DOM/WebGL) khỏi lớp thể hiện nhân vật 3D có khớp chuyển động mượt (`livingBiolabActors.ts`, dùng hàm giảm chấn hàm mũ `dampValue` độc lập với tốc độ khung hình).
+- **Đạo Diễn Hoạt Động & Thiết Bị Nano Cryo-EM 3D (Nanoscale Cryo-EM Choreography)**:
+  - Tách biệt hoàn toàn logic trạng thái đạo diễn thuần TypeScript (`biolabActivityDirector.ts` — dễ kiểm thử đơn vị 100% không cần DOM/WebGL, hỗ trợ phản xạ giật lùi Clash/T790M) khỏi lớp thể hiện thiết bị nano 3D (`livingBiolabActors.ts`, dùng hàm giảm chấn hàm mũ `dampValue` độc lập với tốc độ khung hình).
 
 ---
 

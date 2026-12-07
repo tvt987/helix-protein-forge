@@ -4,6 +4,10 @@ import appRaw from '../App.tsx?raw';
 import viewportRaw from '../components/ProteinViewport3D.tsx?raw';
 import stylesRaw from '../styles.css?raw';
 import runtimeRaw from '../graphics/studioStageRuntime.ts?raw';
+import livingActorsRaw from '../scene/livingBiolabActors.ts?raw';
+import cryoSceneRaw from '../scene/HelixCryoScene.ts?raw';
+import directorRaw from './biolabActivityDirector.ts?raw';
+import tourRaw from './helixGuidedTour.ts?raw';
 import { detectRenderTier } from '../graphics/studioStageRuntime';
 import {
   HelixAudioFoley,
@@ -183,19 +187,19 @@ describe('Wave 19A Zero-Lag & Bundle/Preload Hygiene', () => {
   });
 });
 
-describe('Wave 19D 4-Stop Guided Cinematic Camera Tour Kinematics', () => {
-  it('defines all 4 bilingual structural-biology landmarks in exact tour order', () => {
+describe('Wave 19D & 21A 4-Stop Guided Cinematic Camera Tour Kinematics', () => {
+  it('defines all 4 bilingual nanoscale Cryo-EM landmarks in exact tour order', () => {
     expect(GUIDED_TOUR_STOPS).toHaveLength(4);
     expect(GUIDED_TOUR_STOPS.map((s) => s.id)).toEqual([
-      'ALPHA_HELIX',
-      'BIOLOGIST_CONSOLE',
-      'ACTIVE_POCKET',
-      'FULL_CRYO_STAGE',
+      'CRYO_EM_PROBE',
+      'LIGAND_TWEEZERS',
+      'HBOND_BRIDGES',
+      'FULL_EGFR_POCKET',
     ]);
-    expect(getGuidedTourStop(0).labelEn).toBe('Alpha-Helix Fold Ribbon');
-    expect(getGuidedTourStop(1).labelEn).toBe('Structural Biologist & Cryo Console');
-    expect(getGuidedTourStop(2).labelEn).toBe('Active Binding Pocket & Ligand Dock');
-    expect(getGuidedTourStop(3).labelEn).toBe('Full Cryo-EM Stage');
+    expect(getGuidedTourStop(0).labelEn).toBe('Cryo-EM AFM Scanning Probe');
+    expect(getGuidedTourStop(1).labelEn).toBe('Ligand Docking Tweezers');
+    expect(getGuidedTourStop(2).labelEn).toBe('H-Bond Bridges & Thr790 Cleft');
+    expect(getGuidedTourStop(3).labelEn).toBe('Full EGFR Pocket & Cryo Stage');
 
     for (const stop of GUIDED_TOUR_STOPS) {
       expect(stop.labelVi.length).toBeGreaterThan(4);
@@ -204,6 +208,20 @@ describe('Wave 19D 4-Stop Guided Cinematic Camera Tour Kinematics', () => {
       expect(stop.radius).toBeGreaterThan(10);
       expect(stop.lookAt.every(Number.isFinite)).toBe(true);
     }
+  });
+
+  it('enforces Wave 21A context-authentic non-human nanoscale actors and zero PointLights', () => {
+    const humanActorRe = /\b(scientistRoot|labCoatMat|headPivot|Biologist|biologist|scientist|researcher)\b/i;
+    expect(humanActorRe.test(livingActorsRaw)).toBe(false);
+    expect(humanActorRe.test(directorRaw)).toBe(false);
+    expect(humanActorRe.test(tourRaw)).toBe(false);
+    expect(humanActorRe.test(viewportRaw)).toBe(false);
+
+    expect(livingActorsRaw).not.toContain('new THREE.PointLight');
+    expect(cryoSceneRaw).not.toContain('new THREE.PointLight');
+    expect(livingActorsRaw).toContain('CryoTomographyScanPlaneGLSL');
+    expect(livingActorsRaw).toContain('buildCryoAfmScanningGantry');
+    expect(livingActorsRaw).toContain('buildMolecularChaperoneNanocarrier');
   });
 
   it('advances smoothly across all 4 stops, cycles cleanly, and clamps invalid dt', () => {
@@ -249,7 +267,8 @@ describe('Wave 19D 4-Stop Guided Cinematic Camera Tour Kinematics', () => {
     // Manual jump and stop/cancel
     const jumped = selectGuidedTourStop(state, 1);
     expect(jumped.stopIndex).toBe(1);
-    expect(evaluateGuidedTourCamera(jumped).lookX).toBeGreaterThan(10);
+    expect(evaluateGuidedTourCamera(jumped).stop.id).toBe('LIGAND_TWEEZERS');
+    expect(evaluateGuidedTourCamera(jumped).lookX).toBeGreaterThan(1.5);
 
     const steppedNext = stepGuidedTourStop(jumped, 1);
     expect(steppedNext.stopIndex).toBe(2);

@@ -29,7 +29,7 @@ Trong nghiên cứu tiền lâm sàng (pre-clinical discovery), các nhóm sinh 
 ### Mục tiêu thiết kế (Architectural Goals)
 - **Tất định tuyệt đối 1:1 (1:1 Deterministic Parity)**: Mọi chỉ số `dG`, `Kd`, `TM-score`, `SASA`, `APBS`, `ddG`, `QED`, `RMSD`, `C_max`, `pI`, và `FASTA` phải khớp chính xác giữa Python FastAPI và TypeScript client.
 - **Tương tác 3D trực quan tức thì**: Phản hồi thời gian thực khi kéo thanh trượt dịch chuyển `X/Z`, góc xoắn `Torsion`, độ `pH` đệm, nhiệt độ `Temp K`, hoặc kích hoạt đột biến kháng thuốc trực tiếp trên cấu trúc 3D.
-- **Trình diễn phòng thí nghiệm sống Cryo-EM (Living Cryo-EM Biolab)**: Biên đạo trực quan hóa 4 pha nghiên cứu cấu trúc (`Cryo-EM Scan -> Ligand Dock -> H-Bond Lock -> Lead Validated`) bằng hệ nhân vật và thiết bị 3D sống động.
+- **Trình diễn thiết bị nano Cryo-EM tương tác (Nanoscale Cryo-EM Interactive Instruments)**: Biên đạo trực quan hóa 4 pha nghiên cứu cấu trúc (`Cryo-EM Probe -> Tweezers Dock -> H-Bond Bridges -> EGFR Pocket`) bằng cụm thiết bị tỷ lệ Angstrom đích thực: đầu dò quét lực nguyên tử Cryo-EM AFM, vòng kẹp quang học từ trường, và vòng kẹp phân tử tự hành kèm phản xạ giật lùi khi va chạm `Clash` / kháng thuốc `T790M`.
 - **Bảo mật & sẵn sàng triển khai thực tế**: Khóa chặt bằng Strict OWASP Content-Security-Policy, zero-SAST, chia tách gói mã `React.lazy`, và liên kết chia sẻ trạng thái ký số SHA-256 (`?replay=<token>`).
 
 ---
@@ -75,15 +75,15 @@ Hệ thống tích hợp sẵn **4 mục tiêu protein điều trị lâm sàng*
 
 ---
 
-## 5. Hệ Nhân Vật & Thiết Bị Phòng Thí Nghiệm Sống 3D / Living Cryo-EM Biolab Actors
+## 5. Hệ Thiết Bị Nano Cryo-EM Tương Tác 3D / Context-Authentic Nanoscale Cryo-EM Actors
 
-Bên cạnh phân tử protein và thuốc, `web/helix-studio/src/scene/livingBiolabActors.ts` kết hợp với bộ đạo diễn trạng thái `src/engines/biolabActivityDirector.ts` xây dựng **5 cụm thực thể 3D sống động** (vận hành hoàn toàn với **0 PointLights** và **0 cấp phát bộ nhớ heap mỗi khung hình**):
+Bên cạnh phân tử protein và thuốc, `web/helix-studio/src/scene/livingBiolabActors.ts` kết hợp với bộ đạo diễn trạng thái `src/engines/biolabActivityDirector.ts` xây dựng **5 cụm thiết bị nano tỷ lệ Angstrom đích thực** (hoàn toàn không dùng hình nhân hoạt hình lệch tỷ lệ, vận hành với **0 PointLights** và **0 cấp phát bộ nhớ heap mỗi khung hình**):
 
-1. **Chuyên Gia Sinh Học Cấu Trúc Trưởng (Lead Structural Biologist)**: Nhân vật 3D có tỷ lệ điêu khắc hoàn chỉnh đứng trên bệ quan sát titan tích hợp, khuôn mặt sáng rõ với mắt 3D có điểm bắt sáng, lông mày biểu cảm theo pha nghiên cứu, kính bảo hộ khung titan mảnh, áo blouse trắng khoác ngoài đồng phục teal, tay phải cầm **bút chỉ thị phân tử (Molecular Stylus)** phát tia ngắm cyan vào túi gắn kết và tay trái thao tác trên bàn điều khiển.
-2. **Bàn Điều Khiển Mật Độ Electron Cryo-EM Kính Sáng (Illuminated Glass Cryo-EM Console)**: Màn hình `512x320` vẽ bản đồ đồng mức Fourier `2.1 A`, đồ thị phễu năng lượng gắn kết `dG`, phổ thanh tin cậy `pLDDT`, màn chiếu hologram lơ lửng phía trên, và vòng xác nhận màu ngọc lục bảo.
-3. **Chùm Tia Electron Cryo-EM & Vòng Quét Mật Độ (Cryo-EM Electron Beam Cone & Scan Ring)**: Cụm thấu kính điện từ phía trên, nón tia electron bán trong suốt viết bằng custom GLSL (`CryoElectronBeamConeGLSL`) cùng vòng quét kép di chuyển dọc theo trục phân tử protein.
-4. **Đầu Dò Phối Tử & Phễu Dẫn Đường Tĩnh Điện (Ligand Docking Probe & Guidance Funnel)**: Mô hình dược chất 10 nguyên tử màu ngọc-vàng-coban trượt mượt theo đường cong `CatmullRomCurve3` cùng `12` hạt dẫn đường `InstancedMesh` hướng thẳng vào khe hoạt động.
-5. **Hệ Cầu Liên Kết Hydro & Hào Quang Xác Nhận (H-Bond Lock Arcs & Lead Validated Stability Crown)**: `6` cầu nối liên kết hydro uốn cong đồng bộ trực tiếp vào tọa độ thật của các mỏ neo túi gắn (`syncPocketAnchors`), `18` hạt năng lượng `InstancedMesh`, vòng khóa kép, cùng hào quang vương miện ngọc lục bảo và `8` khối kim cương quay quanh khi ứng viên thuốc đạt chuẩn xác nhận.
+1. **Cần Quét Lực Nguyên Tử Cryo-EM AFM (Articulated Cryo-EM Atomic-Force Scanning Probe Gantry)**: Tháp trượt trục Z hai ray bằng sapphire và titan gắn trực tiếp lên vành mẫu vật, gồm cụm làm lạnh cryostat có cánh tản nhiệt vàng, con trượt piezo đồng bộ theo cao độ quét `scanRingY`, cánh tay cantilever lồng ống, đầu dò kim cương-sapphire, và tia laser giao thoa ngắm thẳng vào khe hoạt động EGFR.
+2. **Vòng Kẹp Quang Học Từ Trường & Mặt Phẳng Cắt Lớp Cryo-EM (Magnetic Optical-Tweezers Ring & Iridescent Cryo-Tomography Plane)**: Cụm thấu kính điện từ siêu dẫn phía trên, nón tia electron Fresnel (`CryoElectronBeamConeGLSL`), mặt phẳng cắt lớp ánh sắc cầu vồng GLSL (`CryoTomographyScanPlaneGLSL`) có lưới chia vạch Angstrom chuẩn, cùng vòng kẹp quang học từ trường 4 cực co khít quanh túi gắn Osimertinib.
+3. **Vòng Kẹp Phân Tử Tự Hành (Autonomous Molecular Chaperone Nanocarrier / Docking Escort Ring)**: Cụm vòng dẫn kép quay ngược chiều kèm **3 ngàm kẹp phân tử (molecular tweezers)** có khớp đóng/mở dẫn phối tử **Osimertinib** trượt theo phễu tĩnh điện `CatmullRomCurve3` (`12` hạt dẫn đường `InstancedMesh`) vào đúng túi cổng **Thr790**, tự mở ngàm khi khóa liên kết và **giật lùi sạch sẽ kèm cảnh báo đỏ** khi phát hiện va chạm `STERIC_CLASH` hoặc đột biến kháng thuốc `T790M`.
+4. **Hệ Cầu Liên Kết Hydro & Vòng Cảnh Báo Đẩy Tĩnh Điện (Emerald H-Bond Bridge Locks & Steric Recoil Ring)**: `6` cầu nối liên kết hydro ngọc lục bảo đồng bộ trực tiếp vào tọa độ thật của các mỏ neo túi gắn (`syncPocketAnchors`), `18` hạt xung năng lượng `InstancedMesh`, vòng khóa kép, và sóng đỏ cảnh báo lực đẩy không gian khi gặp `Clash / T790M`.
+5. **Vương Miện Ổn Định Phức Hợp EGFR (Validated EGFR Pocket Stability Crown)**: Hào quang vương miện ngọc lục bảo trên đỉnh phân tử protein, vòng xác nhận trên mặt bàn quang học, và `8` lăng kính khóa pha quay quanh khi ứng viên thuốc đạt chuẩn nanomolar.
 
 ---
 

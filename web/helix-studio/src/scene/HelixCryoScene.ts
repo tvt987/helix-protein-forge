@@ -870,7 +870,12 @@ export class HelixCryoSceneController {
     this.livingActors.update(
       0.016,
       0,
-      evaluateBiolabChoreography(this.directorState),
+      evaluateBiolabChoreography(this.directorState, {
+        isStericClash:
+          initialState.docking.bindingState === 'STERIC_CLASH' ||
+          initialState.docking.clashCount > 0,
+        hasResistanceMutation: initialState.activeMutation !== null,
+      }),
     );
     this.attachPointerListeners();
     this.runtime.start(this.onFrame);
@@ -1734,7 +1739,10 @@ export class HelixCryoSceneController {
     this.livingActors.update(
       effectiveDt,
       simTime,
-      evaluateBiolabChoreography(this.directorState),
+      evaluateBiolabChoreography(this.directorState, {
+        isStericClash: isClash || this.state.docking.clashCount > 0,
+        hasResistanceMutation: this.state.activeMutation !== null,
+      }),
     );
 
     const nowMs = performance.now();

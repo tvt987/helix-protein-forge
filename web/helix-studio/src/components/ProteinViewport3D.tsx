@@ -464,12 +464,16 @@ export const ProteinViewport3D: React.FC<ProteinViewport3DProps> = ({
           </button>
         </div>
 
-        {/* Cryo-EM Living Lab Sequence Bar + Wave 19 Guided Tour & Opt-In Audio Foley */}
+        {/* Cryo-EM Nanoscale Choreography Bar + Wave 19 Guided Tour & Opt-In Audio Foley */}
         <div className="hud-row-break">
           <div
             className="biolab-director-bar"
             role="group"
-            aria-label={locale === 'vi' ? 'Chuỗi hoạt động phòng thí nghiệm Cryo-EM' : 'Cryo-EM Living Lab Sequence'}
+            aria-label={
+              locale === 'vi'
+                ? 'Chuỗi đầu dò Cryo-EM và kẹp phân tử'
+                : 'Cryo-EM Probe & Molecular Tweezers Sequence'
+            }
           >
             <span className="director-brand mono">
               <span
@@ -477,7 +481,7 @@ export const ProteinViewport3D: React.FC<ProteinViewport3DProps> = ({
                 style={{ background: activePhaseSpec.accentHex }}
                 aria-hidden="true"
               />
-              {locale === 'vi' ? 'CRYO-EM' : 'LAB SEQ'}
+              {locale === 'vi' ? 'CRYO-EM' : 'CRYO SEQ'}
             </span>
             <div className="director-steps">
               {BIOLAB_PHASES.map((spec) => {
@@ -488,6 +492,7 @@ export const ProteinViewport3D: React.FC<ProteinViewport3DProps> = ({
                     type="button"
                     aria-pressed={isSelected}
                     className={`director-step-btn ${isSelected ? 'active' : ''}`}
+                    title={locale === 'vi' ? spec.statusVi : spec.statusEn}
                     onClick={() => {
                       startTransition(() => {
                         setActivityPhase(spec.id);
@@ -509,8 +514,8 @@ export const ProteinViewport3D: React.FC<ProteinViewport3DProps> = ({
               onClick={() => setActivityAutoCycle((prev) => !prev)}
               title={
                 locale === 'vi'
-                  ? 'Tự động luân chuyển 4 giai đoạn Cryo-EM'
-                  : 'Auto-cycle all 4 Cryo-EM living lab phases'
+                  ? 'Tự động luân chuyển 4 giai đoạn đầu dò Cryo-EM và kẹp phân tử'
+                  : 'Auto-cycle all 4 Cryo-EM probe and molecular tweezers phases'
               }
             >
               <svg
@@ -655,7 +660,10 @@ export const ProteinViewport3D: React.FC<ProteinViewport3DProps> = ({
               <span className="tour-stop-badge mono">
                 {activeTourStop.stepCode}/{GUIDED_TOUR_STOPS.length.toString().padStart(2, '0')}
               </span>
-              <span className="tour-stop-title">
+              <span
+                className="tour-stop-title"
+                title={locale === 'vi' ? activeTourStop.captionVi : activeTourStop.captionEn}
+              >
                 {locale === 'vi' ? activeTourStop.labelVi : activeTourStop.labelEn}
               </span>
               <div className="tour-stop-dots" role="group" aria-label="Tour stops">
